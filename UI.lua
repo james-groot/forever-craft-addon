@@ -1184,9 +1184,11 @@ function UI.Render(result)
 
     -- Notes
     local noteLines = {}
-    for ni = 1, math.min(2, #st.notes) do
+    local wrappedLines = 0
+    for ni = 1, math.min(3, #st.notes) do
       local n = st.notes[ni]
-      if n:sub(1, 6) == "Train " then
+      wrappedLines = wrappedLines + math.max(1, math.ceil(#n / 42))
+      if n:sub(1, 6) == "Train " or n:find("tip:", 1, true) then
         noteLines[#noteLines + 1] = "|cfff2c95c" .. n .. "|r"
       elseif n:sub(1, 9) == "Mandatory" then
         noteLines[#noteLines + 1] = "|cff7dd3fc" .. n .. "|r"
@@ -1227,7 +1229,7 @@ function UI.Render(result)
     end
 
     local matHeight = math.max(1, #st.materials) * 13 + 12
-    local noteHeight = (#noteLines > 0) and (22 + #noteLines * 14) or 28
+    local noteHeight = (wrappedLines > 0) and (22 + wrappedLines * 13) or 28
     local rowH = math.max(36, matHeight, noteHeight)
     row:SetHeight(rowH)
     row:ClearAllPoints()

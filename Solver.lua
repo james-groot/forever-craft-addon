@@ -1026,15 +1026,30 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   -- Build final RouteSteps with trainer milestones, notes & reconciled net costs
   local profMeta = ns.PROFESSION_MAP and ns.PROFESSION_MAP[profession]
   local trainerFaction = (faction == "horde") and "horde" or "alliance"
+  local trainers = profMeta and profMeta.trainers and profMeta.trainers[trainerFaction]
+
+  local maxStepMinSkill = 0
+  for i = 1, #merged do
+    if merged[i].recipe[R_MIN] > maxStepMinSkill then
+      maxStepMinSkill = merged[i].recipe[R_MIN]
+    end
+  end
+  local isQuestArtisan = (profession == "cooking" or profession == "first-aid")
+  local artisanTriggerSkill = isQuestArtisan and 225 or 200
+  local needsJourneyman = (toSkill > 75) or (maxStepMinSkill >= 50)
+  local needsExpert = (toSkill > 150) or (maxStepMinSkill >= 125)
+  local needsArtisan = isQuestArtisan and (toSkill > 225) or ((toSkill > 225) or (maxStepMinSkill >= 200))
 
   local steps = {}
   local totalVendorSellBack = 0
   local totalAhResale = 0
   local totalCrafts = 0
 
-  local annotatedJourneyman = fromSkill >= 75
-  local annotatedExpert = fromSkill >= 150
-  local annotatedArtisan = fromSkill >= 225
+  -- Trigger trainer milestones at unlock/recipe-gate skills (1, 50, 125, 200; 225 for Cooking/First Aid quests)
+  local annotatedApprentice = fromSkill > 1
+  local annotatedJourneyman = fromSkill > 75
+  local annotatedExpert = fromSkill > 150
+  local annotatedArtisan = fromSkill > 225
 
   for i = 1, #merged do
     local st = merged[i]
@@ -1064,16 +1079,23 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     if st.isMilestone then
       notes[#notes + 1] = "Mandatory Enchanting Rod milestone"
     end
-    if not annotatedJourneyman and st.toSkill > 75 then
-      notes[#notes + 1] = "Train Journeyman (cap 150) at skill 50-75"
+    if not annotatedApprentice and st.fromSkill == 1 and trainers and trainers.apprentice then
+      notes[#notes + 1] = trainers.apprentice.note
+      annotatedApprentice = true
+    end
+    if not annotatedJourneyman and needsJourneyman and st.toSkill > 50 and trainers and trainers.journeyman then
+      notes[#notes + 1] = trainers.journeyman.note
       annotatedJourneyman = true
     end
-    if not annotatedExpert and st.toSkill > 150 and profMeta then
-      notes[#notes + 1] = "Train Expert (cap 225): " .. profMeta.trainers[trainerFaction].expert
+    if not annotatedExpert and needsExpert and st.toSkill > 125 and trainers and trainers.expert then
+      notes[#notes + 1] = trainers.expert.note
       annotatedExpert = true
     end
-    if not annotatedArtisan and st.toSkill > 225 and profMeta then
-      notes[#notes + 1] = "Train Artisan (cap 300): " .. profMeta.trainers[trainerFaction].artisan
+    if not annotatedArtisan and needsArtisan and st.toSkill > artisanTriggerSkill and trainers and trainers.artisan then
+      notes[#notes + 1] = trainers.artisan.note
+      if trainers.artisan.travelTip then
+        notes[#notes + 1] = trainers.artisan.travelTip
+      end
       annotatedArtisan = true
     end
     if consumedUnits > 0 then

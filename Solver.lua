@@ -53,18 +53,74 @@ local R_FACTION = 14
 local R_COOLDOWN = 15
 local R_STATIONS = 16
 local R_NOTE = 17
+local R_CASTMS = 18
 
 -- Item tuple indices: { name, sellPrice, vendorPrice, limitedVendor, isBop }
 local I_NAME = 1
 local I_SELL = 2
 local I_VENDOR = 3
+local I_BOP = 5
 
--- Result tuple indices: { itemId, name, sellPrice, quality, isLiquidCandidate }
+-- Result tuple indices: { itemId, name, sellPrice, quality, isLiquidCandidate, itemLevel, deClass }
 local RES_ID = 1
 local RES_NAME = 2
 local RES_SELL = 3
 local RES_QUAL = 4
 local RES_LIQUID = 5
+local RES_ILVL = 6
+local RES_DECLASS = 7
+
+local DISENCHANT_MAT_NAMES = {
+  [10940] = "Strange Dust",
+  [11083] = "Soul Dust",
+  [11137] = "Vision Dust",
+  [11176] = "Dream Dust",
+  [16204] = "Illusion Dust",
+  [10938] = "Lesser Magic Essence",
+  [10939] = "Greater Magic Essence",
+  [10998] = "Lesser Astral Essence",
+  [11082] = "Greater Astral Essence",
+  [11134] = "Lesser Mystic Essence",
+  [11135] = "Greater Mystic Essence",
+  [11174] = "Lesser Nether Essence",
+  [11175] = "Greater Nether Essence",
+  [16202] = "Lesser Eternal Essence",
+  [16203] = "Greater Eternal Essence",
+  [10978] = "Small Glimmering Shard",
+  [11084] = "Large Glimmering Shard",
+  [11138] = "Small Glowing Shard",
+  [11139] = "Large Glowing Shard",
+  [11177] = "Small Radiant Shard",
+  [11178] = "Large Radiant Shard",
+  [14343] = "Small Brilliant Shard",
+  [14344] = "Large Brilliant Shard",
+  [20725] = "Nexus Crystal",
+}
+
+local UNCOMMON_BRACKETS = {
+  { maxIlvl = 15, dustId = 10940, dustMin = 1, dustMax = 2, essenceId = 10938, essenceMin = 1, essenceMax = 2, shardId = nil, armorP = { 0.8, 0.2, 0 }, weaponP = { 0.2, 0.8, 0 } },
+  { maxIlvl = 20, dustId = 10940, dustMin = 2, dustMax = 3, essenceId = 10939, essenceMin = 1, essenceMax = 2, shardId = 10978, armorP = { 0.75, 0.2, 0.05 }, weaponP = { 0.2, 0.75, 0.05 } },
+  { maxIlvl = 25, dustId = 10940, dustMin = 4, dustMax = 6, essenceId = 10998, essenceMin = 1, essenceMax = 2, shardId = 10978, armorP = { 0.75, 0.15, 0.1 }, weaponP = { 0.15, 0.75, 0.1 } },
+  { maxIlvl = 30, dustId = 11083, dustMin = 1, dustMax = 2, essenceId = 11082, essenceMin = 1, essenceMax = 2, shardId = 11084, armorP = { 0.75, 0.2, 0.05 }, weaponP = { 0.2, 0.75, 0.05 } },
+  { maxIlvl = 35, dustId = 11083, dustMin = 2, dustMax = 5, essenceId = 11134, essenceMin = 1, essenceMax = 2, shardId = 11138, armorP = { 0.75, 0.2, 0.05 }, weaponP = { 0.2, 0.75, 0.05 } },
+  { maxIlvl = 40, dustId = 11137, dustMin = 1, dustMax = 2, essenceId = 11135, essenceMin = 1, essenceMax = 2, shardId = 11139, armorP = { 0.75, 0.2, 0.05 }, weaponP = { 0.2, 0.75, 0.05 } },
+  { maxIlvl = 45, dustId = 11137, dustMin = 2, dustMax = 5, essenceId = 11174, essenceMin = 1, essenceMax = 2, shardId = 11177, armorP = { 0.75, 0.2, 0.05 }, weaponP = { 0.2, 0.75, 0.05 } },
+  { maxIlvl = 50, dustId = 11176, dustMin = 1, dustMax = 2, essenceId = 11175, essenceMin = 1, essenceMax = 2, shardId = 11178, armorP = { 0.75, 0.2, 0.05 }, weaponP = { 0.2, 0.75, 0.05 } },
+  { maxIlvl = 55, dustId = 11176, dustMin = 2, dustMax = 5, essenceId = 16202, essenceMin = 1, essenceMax = 2, shardId = 14343, armorP = { 0.75, 0.2, 0.05 }, weaponP = { 0.2, 0.75, 0.05 } },
+  { maxIlvl = 60, dustId = 16204, dustMin = 1, dustMax = 2, essenceId = 16203, essenceMin = 1, essenceMax = 2, shardId = 14344, armorP = { 0.75, 0.2, 0.05 }, weaponP = { 0.2, 0.75, 0.05 } },
+  { maxIlvl = 999, dustId = 16204, dustMin = 2, dustMax = 5, essenceId = 16203, essenceMin = 2, essenceMax = 3, shardId = 14344, armorP = { 0.75, 0.2, 0.05 }, weaponP = { 0.2, 0.75, 0.05 } },
+}
+
+local RARE_SHARDS = {
+  { maxIlvl = 25, shardId = 10978, nexusP = 0 },
+  { maxIlvl = 30, shardId = 11084, nexusP = 0 },
+  { maxIlvl = 35, shardId = 11138, nexusP = 0 },
+  { maxIlvl = 40, shardId = 11139, nexusP = 0 },
+  { maxIlvl = 45, shardId = 11177, nexusP = 0 },
+  { maxIlvl = 50, shardId = 11178, nexusP = 0 },
+  { maxIlvl = 55, shardId = 14343, nexusP = 0 },
+  { maxIlvl = 999, shardId = 14344, nexusP = 0.005 },
+}
 
 local function round(x)
   if x >= 0 then
@@ -145,6 +201,127 @@ local function copySetWith(set, key)
   return nextSet
 end
 
+local function getDisenchantBranches(itemLevel, quality, category)
+  if quality == 2 then
+    local b = UNCOMMON_BRACKETS[#UNCOMMON_BRACKETS]
+    for i = 1, #UNCOMMON_BRACKETS do
+      if itemLevel <= UNCOMMON_BRACKETS[i].maxIlvl then
+        b = UNCOMMON_BRACKETS[i]
+        break
+      end
+    end
+    local probs = (category == "weapon") and b.weaponP or b.armorP
+    local out = {
+      { itemId = b.dustId, probability = probs[1], minQty = b.dustMin, maxQty = b.dustMax },
+      { itemId = b.essenceId, probability = probs[2], minQty = b.essenceMin, maxQty = b.essenceMax },
+    }
+    if b.shardId and probs[3] > 0 then
+      out[#out + 1] = { itemId = b.shardId, probability = probs[3], minQty = 1, maxQty = 1 }
+    end
+    return out
+  elseif quality == 3 then
+    local r = RARE_SHARDS[#RARE_SHARDS]
+    for i = 1, #RARE_SHARDS do
+      if itemLevel <= RARE_SHARDS[i].maxIlvl then
+        r = RARE_SHARDS[i]
+        break
+      end
+    end
+    local out = {
+      { itemId = r.shardId, probability = 1 - r.nexusP, minQty = 1, maxQty = 1 },
+    }
+    if r.nexusP > 0 then
+      out[#out + 1] = { itemId = 20725, probability = r.nexusP, minQty = 1, maxQty = 1 }
+    end
+    return out
+  end
+
+  if itemLevel <= 55 then
+    return { { itemId = 14344, probability = 1, minQty = 2, maxQty = 4 } }
+  end
+  return { { itemId = 20725, probability = 1, minQty = 1, maxQty = 1 } }
+end
+
+local function evaluateDisenchantResult(res, priceLookup, isBop)
+  if not res or isBop then
+    return nil
+  end
+  local category = res[RES_DECLASS]
+  local ilvl = res[RES_ILVL]
+  local qual = res[RES_QUAL] or 1
+  if not category or not ilvl or ilvl <= 0 or qual < 2 then
+    return nil
+  end
+
+  local branches = getDisenchantBranches(ilvl, qual, category)
+  local evPerItem = 0
+  local secondMoment = 0
+  local yields = {}
+
+  for i = 1, #branches do
+    local b = branches[i]
+    local curve = priceLookup(b.itemId)
+    local unitAhNet = curve and math_floor(math_min(curve[1], curve[6]) * AH_CUT_MULTIPLIER) or 0
+    local meanQ = (b.minQty + b.maxQty) / 2
+    local span = b.maxQty - b.minQty + 1
+    local varQ = (span * span - 1) / 12
+    local eq2 = meanQ * meanQ + varQ
+
+    evPerItem = evPerItem + b.probability * meanQ * unitAhNet
+    secondMoment = secondMoment + b.probability * eq2 * unitAhNet * unitAhNet
+
+    yields[#yields + 1] = {
+      itemId = b.itemId,
+      name = DISENCHANT_MAT_NAMES[b.itemId] or ("Item " .. tostring(b.itemId)),
+      probability = b.probability,
+      minQty = b.minQty,
+      maxQty = b.maxQty,
+      unitAhNet = unitAhNet,
+    }
+  end
+
+  local varPerItem = math_max(0, secondMoment - evPerItem * evPerItem)
+  return {
+    category = category,
+    itemLevel = ilvl,
+    evPerItem = evPerItem,
+    varPerItem = varPerItem,
+    sigmaPerItem = math_sqrt(varPerItem),
+    yields = yields,
+  }
+end
+
+local function resolveStepDisenchantInfo(evalResult, vendorPerItem, count, deRisk)
+  if not evalResult then
+    return nil
+  end
+  local z = (deRisk == "safe") and 1 or 0
+  local n = math_max(0, count)
+  local expectedTotal = round(n * evalResult.evPerItem)
+  local riskAdjustedTotal = math_max(0, round(n * evalResult.evPerItem - z * math_sqrt(n * evalResult.varPerItem)))
+  local vendorTotal = n * vendorPerItem
+  local usedDe = (n > 0) and (riskAdjustedTotal > vendorTotal)
+  local skipReason = nil
+  if not usedDe and n > 0 then
+    skipReason = (expectedTotal <= vendorTotal) and "vendor_higher" or "small_batch_risk"
+  end
+
+  return {
+    eligible = true,
+    itemLevel = evalResult.itemLevel,
+    category = evalResult.category,
+    vendorPerItem = vendorPerItem,
+    evPerItem = round(evalResult.evPerItem),
+    sigmaPerItem = round(evalResult.sigmaPerItem),
+    expectedTotal = expectedTotal,
+    riskAdjustedTotal = riskAdjustedTotal,
+    vendorTotal = vendorTotal,
+    usedDe = usedDe,
+    skipReason = skipReason,
+    yields = evalResult.yields,
+  }
+end
+
 --- Main optimizer entrypoint.
 --- priceLookup: function(itemId) -> curve tuple {c10,c50,c200,c500,c1000,med,vol,soldPerDay?} or nil
 --- priceSourceKind: "blizzard" | "scan" | "aux" | "auctionator" | "tsm" | "forever-ah"
@@ -168,6 +345,11 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   local greenTolerance = options.greenTolerance or "full"
   local rngRisk = options.rngRisk or "expected"
   local includeAhResale = options.includeAhResale == true
+  local tvRaw = options.timeValueGoldPerHour or 0
+  local timeValueGoldPerHour = (tvRaw == 30 or tvRaw == 60 or tvRaw == 120) and tvRaw or 0
+  local includeDisenchant = options.includeDisenchant == true
+  local deRisk = (options.deRisk == "safe") and "safe" or "expected"
+  local deZ = (deRisk == "safe") and 1 or 0
   local useBags = options.useBags == true
   ownedCounts = ownedCounts or {}
 
@@ -228,6 +410,25 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   end
 
   local warnings = {}
+
+  local deEvalMemo = {}
+  local DE_NIL = false
+  local function getDeEval(recipe)
+    if not includeDisenchant or not recipe[R_RESULT] then
+      return nil
+    end
+    local rid = recipe[R_ID]
+    local hit = deEvalMemo[rid]
+    if hit ~= nil then
+      return hit == DE_NIL and nil or hit
+    end
+    local res = recipe[R_RESULT]
+    local it = Items[res[RES_ID]]
+    local isBop = it and it[I_BOP] == true or false
+    local ev = evaluateDisenchantResult(res, priceLookup, isBop)
+    deEvalMemo[rid] = ev or DE_NIL
+    return ev
+  end
 
   local function getDirectQuote(itemId, estQty)
     local item = Items[itemId]
@@ -314,6 +515,27 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     return 0, "none"
   end
 
+  local function getDpResalePerUnit(recipe, estBatchUnits)
+    local baseVal = getResaleUnitValue(recipe)
+    if not includeDisenchant then
+      return baseVal
+    end
+    local deEval = getDeEval(recipe)
+    if not deEval then
+      return baseVal
+    end
+    local floorPerUnit = math_max(0, deEval.evPerItem - deZ * math_sqrt(deEval.varPerItem / math_max(1, estBatchUnits)))
+    return math_max(baseVal, floorPerUnit)
+  end
+
+  local function getTimePenaltyPerCraft(recipe)
+    if timeValueGoldPerHour <= 0 then
+      return 0
+    end
+    local castMs = (recipe[R_CASTMS] and recipe[R_CASTMS] > 0) and recipe[R_CASTMS] or 3000
+    return (castMs * timeValueGoldPerHour) / 360
+  end
+
   local function quoteMaterial(itemId, atSkill, estQtyMap, allowedPatterns, visited)
     local estQty = estQtyMap[itemId] or 50
     local directCost, directSource = getDirectQuote(itemId, estQty)
@@ -361,7 +583,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     return total
   end
 
-  local function runPass(eligibleRecipes, allowedPatterns, downstreamDemand, estQtyMap, fallbackRecipes)
+  local function runPass(eligibleRecipes, allowedPatterns, downstreamDemand, estQtyMap, prevRecipeCrafts, fallbackRecipes)
     local chosenBySkill = {}
     local skillCost = {}
     local gaps = {}
@@ -417,7 +639,13 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
         return nil
       end
 
-      local resaleVal = getResaleUnitValue(r)
+      local prevCrafts = prevRecipeCrafts[r[R_ID]]
+      local spanLo = math_max(fromSkill, r[R_MIN])
+      local spanHi = math_min(toSkill, r[R_GREY])
+      local estBatchCrafts = (prevCrafts ~= nil) and math_max(expCrafts, prevCrafts)
+        or math_max(expCrafts, math_min(20, math_max(1, spanHi - spanLo)))
+
+      local resaleVal = getDpResalePerUnit(r, estBatchCrafts * r[R_OUTQTY])
       local resalePerCraft = resaleVal * r[R_OUTQTY]
 
       local creditedUnits = 0
@@ -440,8 +668,9 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       end
 
       local grossTotal = grossPerCraft * expCrafts
-      local netForPoint = grossTotal - effectiveCreditTotal
-      return netForPoint, expCrafts, creditedUnits
+      local timeCost = expCrafts * getTimePenaltyPerCraft(r)
+      local objectiveCost = grossTotal - effectiveCreditTotal + timeCost
+      return objectiveCost, expCrafts, creditedUnits
     end
 
     local function pickBest(pool, skill, enforceGreenFloor)
@@ -517,9 +746,10 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       gaps[#gaps + 1] = { fromSkill = gapStart, toSkill = toSkill }
     end
 
-    -- Downstream intermediate demand & estimated raw purchase quantities
+    -- Downstream intermediate demand, per-recipe crafts & estimated raw purchase quantities
     local nextDemand = {}
     local nextQty = {}
+    local nextRecipeCrafts = {}
 
     local function addRawDemand(itemId, qty, atSkill, visited)
       local _, qSource, craftRec = quoteMaterial(itemId, atSkill, estQtyMap, allowedPatterns, visited)
@@ -540,6 +770,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       local r = chosenBySkill[s]
       if r then
         local exp = mandatoryBySkill[s] and 1 or Solver.RiskAdjustedCraftsAtSkill(r, s, workingOvertimeRank, rngRisk)
+        nextRecipeCrafts[r[R_ID]] = (nextRecipeCrafts[r[R_ID]] or 0) + exp
         local mats = r[R_MATS]
         for i = 1, #mats do
           local matId = mats[i][1]
@@ -561,6 +792,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       downstreamDemand = nextDemand,
       estPurchaseQty = nextQty,
       skillCost = skillCost,
+      recipeCrafts = nextRecipeCrafts,
       totalEstimatedCost = totalEstimatedCost,
     }
   end
@@ -568,11 +800,13 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   local function solveConverged(eligibleRecipes, allowedPatterns, fallbackRecipes)
     local demand = {}
     local estQty = {}
+    local prevCrafts = {}
     local result
     for _ = 1, 3 do
-      result = runPass(eligibleRecipes, allowedPatterns, demand, estQty, fallbackRecipes)
+      result = runPass(eligibleRecipes, allowedPatterns, demand, estQty, prevCrafts, fallbackRecipes)
       demand = result.downstreamDemand
       estQty = result.estPurchaseQty
+      prevCrafts = result.recipeCrafts
     end
     return result
   end
@@ -641,33 +875,46 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     end
 
     local minAllowedProb = GREEN_MIN_PROB[greenTolerance] or 0.01
+
+    local function evaluatePatternSavings(p, recordUpdates)
+      local totalSavings = 0
+      local updates = {}
+      local lo = math_max(fromSkill, p[R_MIN])
+      local hi = math_min(toSkill, p[R_GREY])
+      local estBatchUnits = math_max(1, math_min(20, hi - lo)) * p[R_OUTQTY]
+      local resaleVal = getDpResalePerUnit(p, estBatchUnits)
+      local timePenalty = getTimePenaltyPerCraft(p)
+
+      for s = lo, hi - 1 do
+        if not mandatoryBySkill[s] then
+          if Solver.SkillUpProbability(p, s, workingOvertimeRank) >= minAllowedProb then
+            local baseCost = currentSkillCost[s]
+            if baseCost ~= nil then
+              local exp = Solver.RiskAdjustedCraftsAtSkill(p, s, workingOvertimeRank, rngRisk)
+              local gross = craftGrossCost(p, s, baseline.estPurchaseQty, admittedPatterns)
+              if gross then
+                local pSkillCost = (gross - resaleVal * p[R_OUTQTY] + timePenalty) * exp
+                if pSkillCost < baseCost then
+                  totalSavings = totalSavings + (baseCost - pSkillCost)
+                  if recordUpdates then
+                    updates[#updates + 1] = { s, pSkillCost }
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+      return totalSavings, updates
+    end
+
     local candidates = {}
     for i = 1, #patternRecipes do
       local p = patternRecipes[i]
       if not admittedPatterns[p[R_ID]] and p[R_GREY] > fromSkill and p[R_MIN] < toSkill then
         local pCost = getPatternAcquisitionCost(p)
         if pCost then
-          local grossSavings = 0
-          local lo = math_max(fromSkill, p[R_MIN])
-          local hi = math_min(toSkill, p[R_GREY])
-          for s = lo, hi - 1 do
-            if not mandatoryBySkill[s] then
-              if Solver.SkillUpProbability(p, s, workingOvertimeRank) >= minAllowedProb then
-                local baseCost = currentSkillCost[s]
-                if baseCost ~= nil then
-                  local exp = Solver.RiskAdjustedCraftsAtSkill(p, s, workingOvertimeRank, rngRisk)
-                  local gross = craftGrossCost(p, s, baseline.estPurchaseQty, admittedPatterns)
-                  if gross then
-                    local resaleVal = getResaleUnitValue(p)
-                    local pSkillCost = (gross - resaleVal * p[R_OUTQTY]) * exp
-                    if pSkillCost < baseCost then
-                      grossSavings = grossSavings + (baseCost - pSkillCost)
-                    end
-                  end
-                end
-              end
-            end
-          end
+          local grossSavings = evaluatePatternSavings(p, false)
           if grossSavings > pCost then
             candidates[#candidates + 1] = { recipe = p, netSavings = grossSavings - pCost }
           end
@@ -684,29 +931,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       local p = candidates[idx].recipe
       local pCost = getPatternAcquisitionCost(p)
       if pCost then
-        local marginalSavings = 0
-        local lo = math_max(fromSkill, p[R_MIN])
-        local hi = math_min(toSkill, p[R_GREY])
-        local updates = {}
-        for s = lo, hi - 1 do
-          if not mandatoryBySkill[s] then
-            if Solver.SkillUpProbability(p, s, workingOvertimeRank) >= minAllowedProb then
-              local curCost = currentSkillCost[s]
-              if curCost ~= nil then
-                local exp = Solver.RiskAdjustedCraftsAtSkill(p, s, workingOvertimeRank, rngRisk)
-                local gross = craftGrossCost(p, s, baseline.estPurchaseQty, admittedPatterns)
-                if gross then
-                  local resaleVal = getResaleUnitValue(p)
-                  local pSkillCost = (gross - resaleVal * p[R_OUTQTY]) * exp
-                  if pSkillCost < curCost then
-                    marginalSavings = marginalSavings + (curCost - pSkillCost)
-                    updates[#updates + 1] = { s, pSkillCost }
-                  end
-                end
-              end
-            end
-          end
-        end
+        local marginalSavings, updates = evaluatePatternSavings(p, true)
         if marginalSavings > pCost then
           admittedPatterns[p[R_ID]] = true
           activePool[#activePool + 1] = p
@@ -1043,7 +1268,9 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   local steps = {}
   local totalVendorSellBack = 0
   local totalAhResale = 0
+  local totalDeRecovery = 0
   local totalCrafts = 0
+  local totalCraftTimeMs = 0
 
   -- Trigger trainer milestones at unlock/recipe-gate skills (1, 50, 125, 200; 225 for Cooking/First Aid quests)
   local annotatedApprentice = fromSkill > 1
@@ -1055,6 +1282,9 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     local st = merged[i]
     local r = st.recipe
     totalCrafts = totalCrafts + st.crafts
+    local castMs = (r[R_CASTMS] and r[R_CASTMS] > 0) and r[R_CASTMS] or 3000
+    local stepCastMs = round(st.crafts * castMs)
+    totalCraftTimeMs = totalCraftTimeMs + stepCastMs
 
     local prodInfo = producedByStepIdx[i]
     local totalProduced = st.crafts * r[R_OUTQTY]
@@ -1062,11 +1292,25 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     local surplusUnits = math_max(0, totalProduced - consumedUnits)
 
     local resaleVal, resaleSrc = getResaleUnitValue(r)
-    local resaleCredit = st.isMilestone and 0 or (surplusUnits * resaleVal)
+    local deEval = (includeDisenchant and not st.isMilestone) and getDeEval(r) or nil
+    local vendorPerItem = (r[R_RESULT] and r[R_RESULT][RES_SELL]) and math_max(0, r[R_RESULT][RES_SELL]) or 0
+    local deInfo = (includeDisenchant and not st.isMilestone and deEval)
+      and resolveStepDisenchantInfo(deEval, vendorPerItem, surplusUnits, deRisk)
+      or nil
 
-    if resaleSrc == "ah" then
+    local resaleCredit = st.isMilestone and 0 or (surplusUnits * resaleVal)
+    local activeResaleKind = (resaleCredit > 0) and resaleSrc or "none"
+
+    if deInfo and deInfo.usedDe and deInfo.riskAdjustedTotal > resaleCredit then
+      resaleCredit = deInfo.riskAdjustedTotal
+      activeResaleKind = "de"
+    end
+
+    if activeResaleKind == "ah" then
       totalAhResale = totalAhResale + resaleCredit
-    elseif resaleSrc == "vendor" then
+    elseif activeResaleKind == "de" then
+      totalDeRecovery = totalDeRecovery + resaleCredit
+    elseif activeResaleKind == "vendor" then
       totalVendorSellBack = totalVendorSellBack + resaleCredit
     end
 
@@ -1116,6 +1360,36 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
         notes[#notes + 1] = string.format("%dx reused downstream, %dx vendored", consumedUnits, surplusUnits)
       end
     end
+    if deInfo and surplusUnits > 0 then
+      if activeResaleKind == "de" then
+        if deRisk == "safe" then
+          notes[#notes + 1] = string.format(
+            "Disenchant (%s iLvl %d): %s -1s floor (EV %s) vs %s vend",
+            deInfo.category,
+            deInfo.itemLevel,
+            ns.Pricing.FormatCopperPlain(deInfo.riskAdjustedTotal),
+            ns.Pricing.FormatCopperPlain(deInfo.expectedTotal),
+            ns.Pricing.FormatCopperPlain(deInfo.vendorTotal)
+          )
+        else
+          notes[#notes + 1] = string.format(
+            "Disenchant (%s iLvl %d): ~%s/ea (%s) vs %s vend",
+            deInfo.category,
+            deInfo.itemLevel,
+            ns.Pricing.FormatCopperPlain(deInfo.evPerItem),
+            ns.Pricing.FormatCopperPlain(deInfo.expectedTotal),
+            ns.Pricing.FormatCopperPlain(deInfo.vendorTotal)
+          )
+        end
+      elseif deInfo.skipReason == "small_batch_risk" then
+        notes[#notes + 1] = string.format(
+          "Keep vendor (%s): -1s DE floor %s < vendor on %dx",
+          ns.Pricing.FormatCopperPlain(deInfo.vendorTotal),
+          ns.Pricing.FormatCopperPlain(deInfo.riskAdjustedTotal),
+          surplusUnits
+        )
+      end
+    end
     if profession == "enchanting" and not r[R_RESULT] then
       notes[#notes + 1] = "Overwrite on own bracer/boots/cloak (0g sell-back)"
     end
@@ -1133,7 +1407,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     if consumedUnits > 0 and surplusUnits == 0 then
       resaleSource = "intermediate"
     elseif resaleCredit > 0 then
-      resaleSource = resaleSrc
+      resaleSource = activeResaleKind
     end
 
     steps[#steps + 1] = {
@@ -1144,6 +1418,8 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       yellowSkill = r[R_YELLOW],
       greySkill = r[R_GREY],
       outputQuantity = r[R_OUTQTY],
+      castTimeMs = castMs,
+      craftTimeMs = stepCastMs,
       resultItemId = r[R_RESULT] and r[R_RESULT][RES_ID] or nil,
       sourceType = r[R_SOURCE],
       crafts = st.crafts,
@@ -1155,13 +1431,14 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       patternCost = stepPat,
       netCost = stepNet,
       resaleSource = resaleSource,
+      disenchant = (deInfo and surplusUnits > 0) and deInfo or nil,
       materials = stepMaterials[i],
       notes = notes,
       isMilestone = st.isMilestone,
     }
   end
 
-  local netCost = grossAhCost + vendorSuppliesCost + totalPatternCost - totalVendorSellBack - totalAhResale
+  local netCost = grossAhCost + vendorSuppliesCost + totalPatternCost - totalVendorSellBack - totalAhResale - totalDeRecovery
   local outOfPocketNet = netCost - (useBags and bagSavings or 0)
 
   if priceSourceKind == "blizzard" or priceSourceKind == "scan" then
@@ -1189,6 +1466,9 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       greenTolerance = greenTolerance,
       rngRisk = rngRisk,
       includeAhResale = includeAhResale,
+      timeValueGoldPerHour = timeValueGoldPerHour,
+      includeDisenchant = includeDisenchant,
+      deRisk = deRisk,
       useBags = useBags,
     },
     steps = steps,
@@ -1203,7 +1483,9 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       patternCost = totalPatternCost,
       vendorSellBack = totalVendorSellBack,
       ahResaleValue = totalAhResale,
+      deRecoveryValue = totalDeRecovery,
       totalCrafts = totalCrafts,
+      estimatedCraftTimeMs = totalCraftTimeMs,
       routeSigmaCrafts = round1(math_sqrt(totalVarianceSum)),
       rngSkillPoints = rngSkillPoints,
     },

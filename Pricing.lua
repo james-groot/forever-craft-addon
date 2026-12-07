@@ -162,6 +162,31 @@ function Pricing.FormatCopperPlain(copper)
   return string_format("%s%dc", sign, c)
 end
 
+--- Duration formatting matching src/lib/format.ts formatDuration(ms).
+function Pricing.FormatDuration(ms)
+  if not ms or ms ~= ms or ms <= 0 then
+    return "0s"
+  end
+  local totalSec = math_max(1, round(ms / 1000))
+  if totalSec < 60 then
+    return string_format("%ds", totalSec)
+  end
+  local totalMin = math_floor(totalSec / 60)
+  local remSec = totalSec % 60
+  if totalMin < 60 then
+    if totalMin < 10 and remSec >= 10 then
+      return string_format("%dm %ds", totalMin, remSec)
+    end
+    return string_format("%dm", totalMin)
+  end
+  local hours = math_floor(totalMin / 60)
+  local remMin = totalMin % 60
+  if remMin > 0 then
+    return string_format("%dh %dm", hours, remMin)
+  end
+  return string_format("%dh", hours)
+end
+
 --- WoW color-coded currency string matching Currency.tsx tokens (#f2c95c, #cfd5e2, #d68c5e, #34d399).
 function Pricing.FormatCopper(copper, opts)
   if not copper or copper ~= copper then

@@ -20,7 +20,7 @@ local warningText = nil
 local shopFooter = {}
 
 local FRAME_W = 960
-local FRAME_H = 626
+local FRAME_H = 656
 local LEFT_W = 602
 local RIGHT_W = 318
 
@@ -367,12 +367,12 @@ function UI.Build()
   controls.priceLabel = priceLabel
 
   --------------------------------------------------------------------
-  -- CONFIGURATION WIZARD STRIP (3 rows matching web app)
+  -- CONFIGURATION WIZARD STRIP (4 rows)
   --------------------------------------------------------------------
   local wiz = makeBox("Frame", nil, mainFrame)
   wiz:SetPoint("TOPLEFT", 12, -52)
   wiz:SetPoint("TOPRIGHT", -12, -52)
-  wiz:SetHeight(104)
+  wiz:SetHeight(132)
   stylePanel(wiz, C.bgPanel, C.border)
 
   -- Row 1: 8 Profession tabs
@@ -660,12 +660,80 @@ function UI.Build()
   bagsBtn:SetPoint("TOPLEFT", r3x, r3y)
   controls.bagsBtn = bagsBtn
 
+  -- Row 4: Phase 2 (Time Value) + Phase 3 (Disenchant & DE Risk)
+  local r4x = 10
+  local r4y = -100
+
+  local timeLbl = wiz:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  timeLbl:SetPoint("TOPLEFT", r4x, r4y - 4)
+  timeLbl:SetText("Time:")
+  timeLbl:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
+  r4x = r4x + 38
+
+  controls.timeButtons = {}
+  local timeOpts = {
+    { id = 0, label = "Off", w = 36, tip = "Pure gold cost (ignore craft cast times)" },
+    { id = 30, label = "30g/h", w = 46, tip = "Value crafting time at 30g/hour (0.5g/min)" },
+    { id = 60, label = "60g/h", w = 46, tip = "Value crafting time at 60g/hour (1g/min) - fast crafts beat slow green grinds" },
+    { id = 120, label = "120g/h", w = 52, tip = "Value crafting time at 120g/hour (2g/min)" },
+  }
+  for i = 1, #timeOpts do
+    local tOpt = timeOpts[i]
+    local btn = makeFlatButton(wiz, tOpt.w, 22, tOpt.label, function()
+      local opts = getOpts()
+      if opts then
+        opts.timeValueGoldPerHour = tOpt.id
+        triggerSolve()
+      end
+    end, tOpt.tip)
+    btn:SetPoint("TOPLEFT", r4x, r4y)
+    controls.timeButtons[tOpt.id] = btn
+    r4x = r4x + tOpt.w + 3
+  end
+
+  r4x = r4x + 12
+  local deBtn = makeFlatButton(wiz, 82, 22, "Disenchant", function()
+    local opts = getOpts()
+    if opts then
+      opts.includeDisenchant = not opts.includeDisenchant
+      triggerSolve()
+    end
+  end, "Compare vendor sell-back vs disenchanting BoE green/blue gear into enchanting mats (after 5% AH cut)")
+  deBtn:SetPoint("TOPLEFT", r4x, r4y)
+  controls.deBtn = deBtn
+  r4x = r4x + 92
+
+  local deRiskLbl = wiz:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  deRiskLbl:SetPoint("TOPLEFT", r4x, r4y - 4)
+  deRiskLbl:SetText("DE Risk:")
+  deRiskLbl:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
+  r4x = r4x + 54
+
+  controls.deRiskButtons = {}
+  local deRiskOpts = {
+    { id = "expected", label = "Expected", w = 62, tip = "Mean disenchant EV after 5% AH cut" },
+    { id = "safe", label = "Safe -1s", w = 62, tip = "Conservative EV - 1 sigma batch floor; falls back to vendor on small batches" },
+  }
+  for i = 1, #deRiskOpts do
+    local dr = deRiskOpts[i]
+    local btn = makeFlatButton(wiz, dr.w, 22, dr.label, function()
+      local opts = getOpts()
+      if opts then
+        opts.deRisk = dr.id
+        triggerSolve()
+      end
+    end, dr.tip)
+    btn:SetPoint("TOPLEFT", r4x, r4y)
+    controls.deRiskButtons[dr.id] = btn
+    r4x = r4x + dr.w + 3
+  end
+
   --------------------------------------------------------------------
   -- KPI STRIP (5 uniform cells)
   --------------------------------------------------------------------
   local kpiStrip = makeBox("Frame", nil, mainFrame)
-  kpiStrip:SetPoint("TOPLEFT", 12, -164)
-  kpiStrip:SetPoint("TOPRIGHT", -12, -164)
+  kpiStrip:SetPoint("TOPLEFT", 12, -192)
+  kpiStrip:SetPoint("TOPRIGHT", -12, -192)
   kpiStrip:SetHeight(56)
   stylePanel(kpiStrip, C.bgPanel, C.border)
 
@@ -704,8 +772,8 @@ function UI.Build()
 
   -- Optional warning bar (hidden unless warnings/gaps exist)
   warningBanner = makeBox("Frame", nil, mainFrame)
-  warningBanner:SetPoint("TOPLEFT", 12, -226)
-  warningBanner:SetPoint("TOPRIGHT", -12, -226)
+  warningBanner:SetPoint("TOPLEFT", 12, -254)
+  warningBanner:SetPoint("TOPRIGHT", -12, -254)
   warningBanner:SetHeight(24)
   stylePanel(warningBanner, C.bgGold, C.borderAu)
   warningText = warningBanner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -719,7 +787,7 @@ function UI.Build()
   -- TWO-COLUMN MAIN BODY: LEFT ROUTE TABLE | RIGHT SHOPPING LIST
   --------------------------------------------------------------------
   local leftPanel = makeBox("Frame", nil, mainFrame)
-  leftPanel:SetPoint("TOPLEFT", 12, -228)
+  leftPanel:SetPoint("TOPLEFT", 12, -256)
   leftPanel:SetPoint("BOTTOMLEFT", 12, 12)
   leftPanel:SetWidth(LEFT_W)
   stylePanel(leftPanel, C.bgPanel, C.border)
@@ -897,11 +965,41 @@ local function getOrCreateRouteRow(idx)
         GameTooltip:AddLine(self._step.recipeName, 0.95, 0.79, 0.36)
       end
       GameTooltip:AddLine(" ")
+      local castSec = (self._step.castTimeMs or 3000) / 1000
       GameTooltip:AddLine(
-        string.format("Skill %d -> %d | Crafts: %dx (exp %.1f +/- %.1f)",
-          self._step.fromSkill, self._step.toSkill, self._step.crafts, self._step.expectedCrafts, self._step.craftSigma),
+        string.format("Skill %d -> %d | Crafts: %dx (exp %.1f +/- %.1f) | %s (%.1fs/ea)",
+          self._step.fromSkill, self._step.toSkill, self._step.crafts, self._step.expectedCrafts, self._step.craftSigma,
+          ns.Pricing.FormatDuration(self._step.craftTimeMs or 0), castSec),
         0.8, 0.84, 0.9
       )
+      if self._step.disenchant then
+        local de = self._step.disenchant
+        local fmtP = ns.Pricing.FormatCopperPlain
+        if de.usedDe then
+          GameTooltip:AddLine(
+            string.format("DE (%s iLvl %d): %s vs %s vend (EV %s)",
+              de.category, de.itemLevel, fmtP(de.riskAdjustedTotal), fmtP(de.vendorTotal), fmtP(de.expectedTotal)),
+            0.2, 0.83, 0.6
+          )
+        else
+          local reason = (de.skipReason == "small_batch_risk")
+            and string.format("-1s floor %s < vend %s", fmtP(de.riskAdjustedTotal), fmtP(de.vendorTotal))
+            or string.format("DE EV %s < vend %s", fmtP(de.evPerItem), fmtP(de.vendorPerItem))
+          GameTooltip:AddLine(
+            string.format("Keep vendor (%s iLvl %d): %s", de.category, de.itemLevel, reason),
+            0.95, 0.79, 0.36
+          )
+        end
+        if de.yields and #de.yields > 0 then
+          local yParts = {}
+          for yi = 1, #de.yields do
+            local y = de.yields[yi]
+            local qStr = (y.minQty == y.maxQty) and (tostring(y.minQty) .. "x") or (y.minQty .. "-" .. y.maxQty .. "x")
+            yParts[#yParts + 1] = string.format("%d%% %s (%s @ %s)", math.floor(y.probability * 100 + 0.5), y.name, qStr, fmtP(y.unitAhNet))
+          end
+          GameTooltip:AddLine("DE drops: " .. table.concat(yParts, ", "), 0.65, 0.7, 0.8, true)
+        end
+      end
       GameTooltip:AddLine("Click to select in open TradeSkill window", 0.5, 0.55, 0.65)
       GameTooltip:Show()
     end
@@ -1084,9 +1182,20 @@ function UI.Render(result)
   controls.resaleBtn:SetActive(opts.includeAhResale == true, false)
   controls.bagsBtn:SetActive(opts.useBags == true, false)
 
+  local tv = opts.timeValueGoldPerHour or 0
+  for id, btn in pairs(controls.timeButtons) do
+    btn:SetActive(id == tv, false)
+  end
+  controls.deBtn:SetActive(opts.includeDisenchant == true, false)
+  local activeDeRisk = opts.deRisk or "expected"
+  for id, btn in pairs(controls.deRiskButtons) do
+    btn:SetActive(id == activeDeRisk, false)
+  end
+
   -- KPI Strip
   local t = result.totals
-  local totalSellBack = t.vendorSellBack + t.ahResaleValue
+  local deRec = t.deRecoveryValue or 0
+  local totalSellBack = t.vendorSellBack + t.ahResaleValue + deRec
   local vendorPlusPat = t.vendorSuppliesCost + t.patternCost
   local displayNet = opts.useBags and t.outOfPocketNet or t.netCost
 
@@ -1105,14 +1214,24 @@ function UI.Render(result)
   kpiTexts.vendor.label:SetText(t.patternCost > 0 and "VENDOR & PATTERNS" or "VENDOR SUPPLIES")
   kpiTexts.vendor.value:SetText(FormatCopper(vendorPlusPat))
 
-  kpiTexts.sellback.label:SetText(t.ahResaleValue > 0 and "SELL-BACK & AH" or "VENDOR SELL-BACK")
+  local sellLabel = "VENDOR SELL-BACK"
+  if deRec > 0 and t.ahResaleValue > 0 then
+    sellLabel = "SELL-BACK / DE / AH"
+  elseif deRec > 0 then
+    sellLabel = "SELL-BACK & DE"
+  elseif t.ahResaleValue > 0 then
+    sellLabel = "SELL-BACK & AH"
+  end
+  kpiTexts.sellback.label:SetText(sellLabel)
   kpiTexts.sellback.value:SetText(
     FormatCopper(totalSellBack, { forceMinus = totalSellBack > 0, creditTone = totalSellBack > 0 })
   )
 
   kpiTexts.crafts.label:SetText(opts.rngRisk == "expected" and "EXPECTED CRAFTS" or "BUFFERED CRAFTS")
-  local craftExtra = (t.routeSigmaCrafts >= 1) and string.format(" |cff7c8496+/-%d|r", math.floor(t.routeSigmaCrafts + 0.5))
-    or string.format(" |cff7c8496(%d steps)|r", #result.steps)
+  local durTxt = ns.Pricing.FormatDuration(t.estimatedCraftTimeMs or 0)
+  local craftExtra = (t.routeSigmaCrafts >= 1)
+    and string.format(" |cff7c8496+/-%d - %s|r", math.floor(t.routeSigmaCrafts + 0.5), durTxt)
+    or string.format(" |cff7c8496%s|r", durTxt)
   kpiTexts.crafts.value:SetText("|cffeef1f8" .. tostring(t.totalCrafts) .. "|r" .. craftExtra)
 
   -- Warnings banner
@@ -1132,12 +1251,12 @@ function UI.Render(result)
     warningText:SetText(table.concat(warnLines, "  |  "))
     warningBanner:Show()
     controls.leftPanel:ClearAllPoints()
-    controls.leftPanel:SetPoint("TOPLEFT", 12, -256)
+    controls.leftPanel:SetPoint("TOPLEFT", 12, -284)
     controls.leftPanel:SetPoint("BOTTOMLEFT", 12, 12)
   else
     warningBanner:Hide()
     controls.leftPanel:ClearAllPoints()
-    controls.leftPanel:SetPoint("TOPLEFT", 12, -228)
+    controls.leftPanel:SetPoint("TOPLEFT", 12, -256)
     controls.leftPanel:SetPoint("BOTTOMLEFT", 12, 12)
   end
 
@@ -1145,10 +1264,12 @@ function UI.Render(result)
   local pMeta = ns.PROFESSION_MAP and ns.PROFESSION_MAP[opts.profession]
   local pName = pMeta and pMeta.name or opts.profession
   routeHeaderTitle:SetText(string.format("%s Route (%d -> %d)", pName, opts.fromSkill, opts.toSkill))
+  local timeTag = (tv > 0) and string.format(" | %dg/h", tv) or ""
+  local factionTag = (opts.faction == "horde" and "Horde" or "Alliance") .. " | ~" .. durTxt .. timeTag
   if mySkill then
-    routeHeaderSub:SetText(string.format("Your skill: |cff34d399%d|r  |  %s", mySkill, opts.faction == "horde" and "Horde" or "Alliance"))
+    routeHeaderSub:SetText(string.format("Your skill: |cff34d399%d|r | %s", mySkill, factionTag))
   else
-    routeHeaderSub:SetText(opts.faction == "horde" and "Horde" or "Alliance")
+    routeHeaderSub:SetText(factionTag)
   end
 
   -- Render Route Rows
@@ -1188,11 +1309,11 @@ function UI.Render(result)
     for ni = 1, math.min(3, #st.notes) do
       local n = st.notes[ni]
       wrappedLines = wrappedLines + math.max(1, math.ceil(#n / 42))
-      if n:sub(1, 6) == "Train " or n:find("tip:", 1, true) then
+      if n:sub(1, 6) == "Train " or n:find("tip:", 1, true) or n:sub(1, 12) == "Keep vendor " then
         noteLines[#noteLines + 1] = "|cfff2c95c" .. n .. "|r"
       elseif n:sub(1, 9) == "Mandatory" then
         noteLines[#noteLines + 1] = "|cff7dd3fc" .. n .. "|r"
-      elseif n:find("0g waste", 1, true) then
+      elseif n:find("0g waste", 1, true) or n:sub(1, 11) == "Disenchant " then
         noteLines[#noteLines + 1] = "|cff34d399" .. n .. "|r"
       else
         noteLines[#noteLines + 1] = "|cff80899d" .. n .. "|r"
@@ -1202,8 +1323,11 @@ function UI.Render(result)
 
     row.ygTxt:SetText(string.format("|cffd9b44a%d|r|cff525a6c/|r|cff7c8496%d|r", st.yellowSkill, st.greySkill))
 
-    local sigmaTag = st.craftSigma >= 1 and string.format("\n|cff6f788c+/-%d|r", math.floor(st.craftSigma + 0.5)) or ""
-    row.qtyTxt:SetText("|cffdce1ec" .. tostring(st.crafts) .. "x|r" .. sigmaTag)
+    local stepDur = ns.Pricing.FormatDuration(st.craftTimeMs or 0)
+    local subQty = st.craftSigma >= 1
+      and string.format("\n|cff6f788c+/-%d %s|r", math.floor(st.craftSigma + 0.5), stepDur)
+      or ("\n|cff6f788c" .. stepDur .. "|r")
+    row.qtyTxt:SetText("|cffdce1ec" .. tostring(st.crafts) .. "x|r" .. subQty)
 
     -- Mats per craft
     local matLines = {}
@@ -1222,7 +1346,9 @@ function UI.Render(result)
     else
       local costLine = FormatCopper(st.netCost, { creditTone = st.netCost < 0 })
       if st.resaleCredit > 0 then
-        local srcTag = st.resaleSource == "ah" and "AH -" or "vend -"
+        local srcTag = (st.resaleSource == "ah" and "AH -")
+          or (st.resaleSource == "de" and "DE -")
+          or "vend -"
         costLine = costLine .. "\n|cff6f788c" .. srcTag .. ns.Pricing.FormatCopperPlain(st.resaleCredit) .. "|r"
       end
       row.costTxt:SetText(costLine)
@@ -1329,10 +1455,18 @@ function UI.Render(result)
   shopFooter.upfrontR:SetText(FormatCopper(upfrontCash, { muted = true }))
 
   if opts.useBags and t.bagSavings > 0 then
-    shopFooter.creditL:SetText("Saved by bags + sell-back")
+    shopFooter.creditL:SetText("Saved by bags + sell/DE")
     shopFooter.creditR:SetText(FormatCopper(t.bagSavings + totalSellBack, { forceMinus = true, creditTone = true }))
   else
-    shopFooter.creditL:SetText(t.ahResaleValue > 0 and "Sell-back & AH resale" or "Vendor sell-back")
+    local footLbl = "Vendor sell-back"
+    if deRec > 0 and t.ahResaleValue > 0 then
+      footLbl = "Sell-back / DE / AH"
+    elseif deRec > 0 then
+      footLbl = "Sell-back & DE"
+    elseif t.ahResaleValue > 0 then
+      footLbl = "Sell-back & AH resale"
+    end
+    shopFooter.creditL:SetText(footLbl)
     shopFooter.creditR:SetText(FormatCopper(totalSellBack, { forceMinus = totalSellBack > 0, creditTone = totalSellBack > 0 }))
   end
 

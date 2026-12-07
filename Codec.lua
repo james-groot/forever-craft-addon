@@ -1,5 +1,6 @@
 -- Codec.lua — Shared FC1 config import/export string & TSM shopping formatter
--- Format: FC1:<profession>:<from>:<to>:<overtime>:<vendorDiscount>:<trainerOnly 0|1>:<green none|light|full>:<risk expected|safe|worst>:<ahResale 0|1>
+-- Base format: FC1:<profession>:<from>:<to>:<overtime>:<vendorDiscount>:<trainerOnly 0|1>:<green none|light|full>:<risk expected|safe|worst>:<ahResale 0|1>
+-- Extended (when Phase 2/3 opts active): ...:<timeVal 0|30|60|120>:<de 0|1>:<deRisk expected|safe>
 local _, ns = ...
 
 local Codec = {}
@@ -7,9 +8,23 @@ ns.Codec = Codec
 
 local VALID_GREEN = { none = true, light = true, full = true }
 local VALID_RISK = { expected = true, safe = true, worst = true }
+local VALID_TIME = { [0] = true, [30] = true, [60] = true, [120] = true }
+local VALID_DE_RISK = { expected = true, safe = true }
+
+local function normalizeTimeValue(raw)
+  local n = tonumber(raw)
+  if n and VALID_TIME[n] then
+    return n
+  end
+  return 0
+end
 
 function Codec.EncodeConfig(opts)
-  return string.format(
+  local timeVal = normalizeTimeValue(opts.timeValueGoldPerHour or 0)
+  local deFlag = opts.includeDisenchant == true and 1 or 0
+  local deRisk = VALID_DE_RISK[opts.deRisk] and opts.deRisk or "expected"
+
+  local base = string.format(
     "FC1:%s:%d:%d:%d:%d:%d:%s:%s:%d",
     opts.profession or "tailoring",
     math.max(1, math.min(299, math.floor(opts.fromSkill or 1))),
@@ -21,6 +36,11 @@ function Codec.EncodeConfig(opts)
     VALID_RISK[opts.rngRisk] and opts.rngRisk or "expected",
     opts.includeAhResale and 1 or 0
   )
+
+  if timeVal == 0 and deFlag == 0 and deRisk == "expected" then
+    return base
+  end
+  return string.format("%s:%d:%d:%s", base, timeVal, deFlag, deRisk)
 end
 
 function Codec.DecodeConfig(str)
@@ -57,6 +77,10 @@ function Codec.DecodeConfig(str)
   fromSkill = math.max(1, math.min(299, math.floor(fromSkill)))
   toSkill = math.max(fromSkill + 1, math.min(300, math.floor(toSkill)))
 
+  local timeVal = parts[11] ~= nil and normalizeTimeValue(parts[11]) or 0
+  local includeDe = tonumber(parts[12]) == 1
+  local deRisk = VALID_DE_RISK[parts[13]] and parts[13] or "expected"
+
   return {
     profession = prof,
     fromSkill = fromSkill,
@@ -67,6 +91,9 @@ function Codec.DecodeConfig(str)
     greenTolerance = VALID_GREEN[green] and green or "full",
     rngRisk = VALID_RISK[risk] and risk or "expected",
     includeAhResale = resaleFlag == 1,
+    timeValueGoldPerHour = timeVal,
+    includeDisenchant = includeDe,
+    deRisk = deRisk,
   }, nil
 end
 

@@ -11,6 +11,9 @@ local DEFAULT_OPTIONS = {
   greenTolerance = "full",
   rngRisk = "expected",
   includeAhResale = false,
+  timeValueGoldPerHour = 0,
+  includeDisenchant = false,
+  deRisk = "expected",
   useBags = true,
   autoSkill = true,
 }
@@ -96,6 +99,9 @@ function ns.RecomputeAndRender()
     greenTolerance = opts.greenTolerance,
     rngRisk = opts.rngRisk,
     includeAhResale = opts.includeAhResale,
+    timeValueGoldPerHour = opts.timeValueGoldPerHour,
+    includeDisenchant = opts.includeDisenchant,
+    deRisk = opts.deRisk,
     useBags = opts.useBags,
   }
 

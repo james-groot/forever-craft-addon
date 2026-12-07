@@ -1,0 +1,28 @@
+name: Release ForeverCraft.zip
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout addon
+        uses: actions/checkout@v4
+
+      - name: Package ForeverCraft.zip
+        run: |
+          mkdir -p build/ForeverCraft
+          cp ForeverCraft.toc *.lua build/ForeverCraft/
+          (cd build && zip -rq ../ForeverCraft.zip ForeverCraft)
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ForeverCraft.zip
+          generate_release_notes: true

@@ -1,0 +1,8 @@
+package-as: ForeverCraft
+
+ignore:
+  - .github
+  - .gitignore
+  - .pkgmeta
+  - README.md
+  - LICENSE

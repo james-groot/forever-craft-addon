@@ -1,0 +1,1191 @@
+-- Solver.lua — Exact Lua 5.1 port of apps/forever-craft/src/lib/optimizer.ts
+-- 3-pass fixed-point DP with intermediate reuse coupling, order-book curves,
+-- closed-loop geometric RNG risk margins, Working Overtime, pattern amortization,
+-- Enchanting rod milestones, and optional live bag subtraction.
+local _, ns = ...
+
+local Solver = {}
+ns.Solver = Solver
+
+local math_floor = math.floor
+local math_ceil = math.ceil
+local math_max = math.max
+local math_min = math.min
+local math_sqrt = math.sqrt
+local table_sort = table.sort
+local table_concat = table.concat
+local huge = math.huge
+
+local SWITCH_PENALTY_COPPER = 8
+local AH_CUT_MULTIPLIER = 0.95
+local LIQUID_RESALE_MIN_SOLD_PER_DAY = 15
+local LIQUID_RESALE_MIN_VOL = 10
+
+local GREEN_MIN_PROB = {
+  none = 0.65,
+  light = 0.25,
+  full = 0.01,
+}
+Solver.GREEN_MIN_PROB = GREEN_MIN_PROB
+
+local RNG_RISK_Z = {
+  expected = 0,
+  safe = 1,
+  worst = 2,
+}
+Solver.RNG_RISK_Z = RNG_RISK_Z
+
+-- Recipe tuple indices (must match scripts/build-addon.ts)
+local R_ID = 1
+local R_NAME = 2
+local R_MIN = 3
+local R_YELLOW = 4
+local R_GREY = 5
+local R_MATS = 6
+local R_OUTQTY = 7
+local R_RESULT = 8
+local R_SOURCE = 9
+local R_PATID = 10
+local R_PATNAME = 11
+local R_PATVPRICE = 12
+local R_PATLIM = 13
+local R_FACTION = 14
+local R_COOLDOWN = 15
+local R_STATIONS = 16
+local R_NOTE = 17
+
+-- Item tuple indices: { name, sellPrice, vendorPrice, limitedVendor, isBop }
+local I_NAME = 1
+local I_SELL = 2
+local I_VENDOR = 3
+
+-- Result tuple indices: { itemId, name, sellPrice, quality, isLiquidCandidate }
+local RES_ID = 1
+local RES_NAME = 2
+local RES_SELL = 3
+local RES_QUAL = 4
+local RES_LIQUID = 5
+
+local function round(x)
+  if x >= 0 then
+    return math_floor(x + 0.5)
+  end
+  return math_ceil(x - 0.5)
+end
+
+local function round1(x)
+  return math_floor(x * 10 + 0.5) / 10
+end
+
+function Solver.SkillUpProbability(recipe, skill, workingOvertimeRank)
+  local minS = recipe[R_MIN]
+  local greyS = recipe[R_GREY]
+  if skill < minS or skill >= greyS then
+    return 0
+  end
+  local yellowS = recipe[R_YELLOW]
+  if skill < yellowS then
+    return 1.0
+  end
+  local denom = greyS - yellowS
+  if denom <= 0 then
+    return 0
+  end
+  local base = (greyS - skill) / denom
+  if base <= 0 then
+    return 0
+  end
+  local clampedRank = math_max(0, math_min(5, round(workingOvertimeRank or 0)))
+  local mult = 1 + clampedRank * 0.04
+  return math_min(1.0, base * mult)
+end
+
+function Solver.SkillUpStatsAtSkill(recipe, skill, workingOvertimeRank)
+  local p = Solver.SkillUpProbability(recipe, skill, workingOvertimeRank)
+  if p <= 0 then
+    return 0, huge, huge
+  end
+  local mean = 1 / p
+  local variance = (p >= 1.0) and 0 or ((1 - p) / (p * p))
+  return p, mean, variance
+end
+
+function Solver.RiskAdjustedCraftsAtSkill(recipe, skill, workingOvertimeRank, rngRisk)
+  local p, mean, variance = Solver.SkillUpStatsAtSkill(recipe, skill, workingOvertimeRank)
+  if p <= 0 then
+    return huge
+  end
+  local z = RNG_RISK_Z[rngRisk] or 0
+  if z <= 0 or variance <= 0 then
+    return mean
+  end
+  return mean + z * 0.28 * math_sqrt(variance)
+end
+
+local function getVendorPrice(item, vendorDiscountPct)
+  if not item then
+    return nil
+  end
+  local vp = item[I_VENDOR]
+  if not vp or vp <= 0 then
+    return nil
+  end
+  local mult = math_max(0.7, 1 - math_max(0, vendorDiscountPct or 0) / 100)
+  return math_max(1, round(vp * mult))
+end
+
+local function copySetWith(set, key)
+  local nextSet = {}
+  if set then
+    for k, v in pairs(set) do
+      nextSet[k] = v
+    end
+  end
+  nextSet[key] = true
+  return nextSet
+end
+
+--- Main optimizer entrypoint.
+--- priceLookup: function(itemId) -> curve tuple {c10,c50,c200,c500,c1000,med,vol,soldPerDay?} or nil
+--- priceSourceKind: "blizzard" | "scan" | "aux" | "auctionator" | "tsm" | "forever-ah"
+--- options: {
+---   profession, fromSkill, toSkill, faction,
+---   workingOvertimeRank, vendorDiscountPct,
+---   trainerOnly, greenTolerance, rngRisk, includeAhResale, useBags
+--- }
+--- ownedCounts: optional table { [itemId] = count } from bags/bank
+function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts)
+  local UnitCostForQuantity = ns.Pricing.UnitCostForQuantity
+  local Items = ns.Items or {}
+
+  local profession = options.profession or "tailoring"
+  local fromSkill = math_max(1, math_min(299, math_floor(options.fromSkill or 1)))
+  local toSkill = math_max(fromSkill + 1, math_min(300, math_floor(options.toSkill or 300)))
+  local faction = options.faction or "alliance"
+  local workingOvertimeRank = options.workingOvertimeRank or 5
+  local vendorDiscountPct = options.vendorDiscountPct or 0
+  local trainerOnly = options.trainerOnly ~= false
+  local greenTolerance = options.greenTolerance or "full"
+  local rngRisk = options.rngRisk or "expected"
+  local includeAhResale = options.includeAhResale == true
+  local useBags = options.useBags == true
+  ownedCounts = ownedCounts or {}
+
+  local rawRecipes = (ns.RecipesByProfession and ns.RecipesByProfession[profession]) or {}
+
+  -- Filter recipes by faction & exclude long cooldowns (>= 1h)
+  local profRecipes = {}
+  for i = 1, #rawRecipes do
+    local r = rawRecipes[i]
+    local rf = r[R_FACTION]
+    local cd = r[R_COOLDOWN]
+    if (not rf or faction == "neutral" or rf == faction) and (not cd or cd < 3600000) then
+      profRecipes[#profRecipes + 1] = r
+    end
+  end
+
+  -- Identify intermediate items (outputs consumed by another recipe in this profession)
+  local usedAsMaterial = {}
+  for i = 1, #profRecipes do
+    local mats = profRecipes[i][R_MATS]
+    for j = 1, #mats do
+      usedAsMaterial[mats[j][1]] = true
+    end
+  end
+
+  -- Map itemId -> best trainer/accessible producer recipe (lowest minSkill)
+  local producerByItem = {}
+  for i = 1, #profRecipes do
+    local r = profRecipes[i]
+    local res = r[R_RESULT]
+    if res and usedAsMaterial[res[RES_ID]] and r[R_SOURCE] ~= "bop_or_rep" then
+      local outId = res[RES_ID]
+      local existing = producerByItem[outId]
+      if
+        not existing
+        or (r[R_SOURCE] == "trainer" and existing[R_SOURCE] ~= "trainer")
+        or (r[R_SOURCE] == existing[R_SOURCE] and r[R_MIN] < existing[R_MIN])
+      then
+        producerByItem[outId] = r
+      end
+    end
+  end
+
+  -- Mandatory Enchanting rod milestones inside [fromSkill, toSkill)
+  local mandatoryBySkill = {}
+  if profession == "enchanting" and ns.ENCHANTING_ROD_MILESTONES then
+    for i = 1, #ns.ENCHANTING_ROD_MILESTONES do
+      local m = ns.ENCHANTING_ROD_MILESTONES[i]
+      if m.minSkill >= fromSkill and m.minSkill < toSkill then
+        for j = 1, #profRecipes do
+          if profRecipes[j][R_ID] == m.recipeId then
+            mandatoryBySkill[m.minSkill] = profRecipes[j]
+            break
+          end
+        end
+      end
+    end
+  end
+
+  local warnings = {}
+
+  local function getDirectQuote(itemId, estQty)
+    local item = Items[itemId]
+    local vendorPrice = getVendorPrice(item, vendorDiscountPct)
+    local curve = priceLookup(itemId)
+    local ahPrice = curve and UnitCostForQuantity(curve, estQty) or nil
+
+    if vendorPrice and ahPrice then
+      if vendorPrice <= ahPrice * 1.2 then
+        return vendorPrice, "vendor"
+      else
+        return ahPrice, "ah"
+      end
+    end
+    if vendorPrice then
+      return vendorPrice, "vendor"
+    end
+    if ahPrice then
+      return ahPrice, "ah"
+    end
+    return nil, nil
+  end
+
+  local function getPatternAcquisitionCost(recipe)
+    local src = recipe[R_SOURCE]
+    if src == "trainer" then
+      return 0, "vendor"
+    end
+    if src == "bop_or_rep" then
+      return nil, nil
+    end
+    local patId = recipe[R_PATID]
+    local ahCurve = patId and priceLookup(patId) or nil
+    local ahPrice = ahCurve and ahCurve[1] or nil
+
+    if src == "vendor_pattern" then
+      local patVP = recipe[R_PATVPRICE]
+      if not recipe[R_PATLIM] and patVP and patVP > 0 then
+        local mult = math_max(0.7, 1 - math_max(0, vendorDiscountPct) / 100)
+        local vPrice = math_max(1, round(patVP * mult))
+        if ahPrice and ahPrice < vPrice then
+          return ahPrice, "ah"
+        end
+        return vPrice, "vendor"
+      end
+      if ahPrice then
+        return ahPrice, "ah"
+      end
+      if patVP and patVP > 0 then
+        return patVP * 3, "vendor"
+      end
+      return nil, nil
+    end
+
+    if ahPrice then
+      return ahPrice, "ah"
+    end
+    return nil, nil
+  end
+
+  local function getResaleUnitValue(recipe)
+    local res = recipe[R_RESULT]
+    if not res then
+      return 0, "none"
+    end
+    local vendorSell = math_max(0, res[RES_SELL] or 0)
+    if includeAhResale and res[RES_LIQUID] then
+      local curve = priceLookup(res[RES_ID])
+      if curve and (curve[7] or 0) >= LIQUID_RESALE_MIN_VOL then
+        local spd = curve[8]
+        local isLiquid = (spd == nil) and ((curve[7] or 0) >= 50) or (spd >= LIQUID_RESALE_MIN_SOLD_PER_DAY)
+        if isLiquid then
+          local conservativeSale = math_min(curve[1], curve[6])
+          local netAh = math_floor(conservativeSale * AH_CUT_MULTIPLIER)
+          if netAh > vendorSell then
+            return netAh, "ah"
+          end
+        end
+      end
+    end
+    if vendorSell > 0 then
+      return vendorSell, "vendor"
+    end
+    return 0, "none"
+  end
+
+  local function quoteMaterial(itemId, atSkill, estQtyMap, allowedPatterns, visited)
+    local estQty = estQtyMap[itemId] or 50
+    local directCost, directSource = getDirectQuote(itemId, estQty)
+
+    local producer = producerByItem[itemId]
+    if
+      producer
+      and producer[R_MIN] <= atSkill
+      and (not visited or not visited[itemId])
+      and (producer[R_SOURCE] == "trainer" or allowedPatterns[producer[R_ID]])
+    then
+      local nextVisited = copySetWith(visited, itemId)
+      local craftTotal = 0
+      local valid = true
+      local mats = producer[R_MATS]
+      for i = 1, #mats do
+        local subCost = quoteMaterial(mats[i][1], atSkill, estQtyMap, allowedPatterns, nextVisited)
+        if not subCost then
+          valid = false
+          break
+        end
+        craftTotal = craftTotal + subCost * mats[i][2]
+      end
+      if valid then
+        local craftUnit = round(craftTotal / producer[R_OUTQTY])
+        if not directCost or craftUnit <= directCost then
+          return craftUnit, "crafted", producer
+        end
+      end
+    end
+
+    return directCost, directSource, nil
+  end
+
+  local function craftGrossCost(recipe, atSkill, estQtyMap, allowedPatterns)
+    local total = 0
+    local mats = recipe[R_MATS]
+    for i = 1, #mats do
+      local qCost = quoteMaterial(mats[i][1], atSkill, estQtyMap, allowedPatterns, nil)
+      if not qCost then
+        return nil
+      end
+      total = total + qCost * mats[i][2]
+    end
+    return total
+  end
+
+  local function runPass(eligibleRecipes, allowedPatterns, downstreamDemand, estQtyMap, fallbackRecipes)
+    local chosenBySkill = {}
+    local skillCost = {}
+    local gaps = {}
+    local creditedSoFar = {}
+    local prevRecipeId = nil
+    local totalEstimatedCost = 0
+
+    local grossMemo = {}
+    local NIL_SENTINEL = false
+    local function cachedGrossCost(r, skill)
+      local bucket = (skill >= 250 and 5)
+        or (skill >= 200 and 4)
+        or (skill >= 140 and 3)
+        or (skill >= 100 and 2)
+        or (skill >= 50 and 1)
+        or 0
+      local key = r[R_ID] * 8 + bucket
+      local cached = grossMemo[key]
+      if cached ~= nil then
+        return cached == NIL_SENTINEL and nil or cached
+      end
+      local val = craftGrossCost(r, skill, estQtyMap, allowedPatterns)
+      grossMemo[key] = (val == nil) and NIL_SENTINEL or val
+      return val
+    end
+
+    local minAllowedProb = GREEN_MIN_PROB[greenTolerance] or 0.01
+
+    local function evaluateRecipeAtSkill(r, skill, enforceGreenFloor)
+      local p = Solver.SkillUpProbability(r, skill, workingOvertimeRank)
+      if p <= 0 then
+        return nil
+      end
+      local res = r[R_RESULT]
+      local isNeededIntermediate = false
+      if res and usedAsMaterial[res[RES_ID]] then
+        local outId = res[RES_ID]
+        if (downstreamDemand[outId] or 0) > (creditedSoFar[outId] or 0) then
+          isNeededIntermediate = true
+        end
+      end
+      if enforceGreenFloor and p < minAllowedProb and not isNeededIntermediate then
+        return nil
+      end
+
+      local expCrafts = Solver.RiskAdjustedCraftsAtSkill(r, skill, workingOvertimeRank, rngRisk)
+      if expCrafts == huge then
+        return nil
+      end
+
+      local grossPerCraft = cachedGrossCost(r, skill)
+      if not grossPerCraft then
+        return nil
+      end
+
+      local resaleVal = getResaleUnitValue(r)
+      local resalePerCraft = resaleVal * r[R_OUTQTY]
+
+      local creditedUnits = 0
+      local effectiveCreditTotal = resalePerCraft * expCrafts
+
+      if res and usedAsMaterial[res[RES_ID]] then
+        local outId = res[RES_ID]
+        local budget = downstreamDemand[outId] or 0
+        local already = creditedSoFar[outId] or 0
+        local remainingDemand = math_max(0, budget - already)
+        if remainingDemand > 0 then
+          local producedUnits = expCrafts * r[R_OUTQTY]
+          creditedUnits = math_min(producedUnits, remainingDemand)
+          local surplusUnits = math_max(0, producedUnits - creditedUnits)
+
+          local replCost = quoteMaterial(outId, math_max(skill, r[R_MIN]), estQtyMap, allowedPatterns, nil)
+          local unitCredit = math_max(resaleVal, replCost or round(grossPerCraft / r[R_OUTQTY]))
+          effectiveCreditTotal = creditedUnits * unitCredit + surplusUnits * resaleVal
+        end
+      end
+
+      local grossTotal = grossPerCraft * expCrafts
+      local netForPoint = grossTotal - effectiveCreditTotal
+      return netForPoint, expCrafts, creditedUnits
+    end
+
+    local function pickBest(pool, skill, enforceGreenFloor)
+      local bestRecipe, bestScore, bestCost, bestCredited
+      for i = 1, #pool do
+        local r = pool[i]
+        if r[R_MIN] <= skill and skill < r[R_GREY] then
+          local costForPoint, _, creditedUnits = evaluateRecipeAtSkill(r, skill, enforceGreenFloor)
+          if costForPoint then
+            local penalty = (prevRecipeId ~= nil and r[R_ID] ~= prevRecipeId) and SWITCH_PENALTY_COPPER or 0
+            local score = costForPoint + penalty
+            if not bestScore or score < bestScore then
+              bestRecipe = r
+              bestScore = score
+              bestCost = costForPoint
+              bestCredited = creditedUnits
+            end
+          end
+        end
+      end
+      return bestRecipe, bestCost, bestCredited
+    end
+
+    local gapStart = nil
+
+    for s = fromSkill, toSkill - 1 do
+      local mandatory = mandatoryBySkill[s]
+      if mandatory then
+        if gapStart then
+          gaps[#gaps + 1] = { fromSkill = gapStart, toSkill = s }
+          gapStart = nil
+        end
+        local gross = craftGrossCost(mandatory, s, estQtyMap, allowedPatterns) or 0
+        chosenBySkill[s] = mandatory
+        skillCost[s] = gross
+        totalEstimatedCost = totalEstimatedCost + gross
+        prevRecipeId = mandatory[R_ID]
+      else
+        local bestRecipe, bestCost, bestCredited = pickBest(eligibleRecipes, s, true)
+        if not bestRecipe then
+          bestRecipe, bestCost, bestCredited = pickBest(eligibleRecipes, s, false)
+        end
+        if not bestRecipe and fallbackRecipes and #fallbackRecipes > 0 then
+          bestRecipe, bestCost, bestCredited = pickBest(fallbackRecipes, s, true)
+          if not bestRecipe then
+            bestRecipe, bestCost, bestCredited = pickBest(fallbackRecipes, s, false)
+          end
+        end
+
+        if not bestRecipe then
+          if not gapStart then
+            gapStart = s
+          end
+          prevRecipeId = nil
+        else
+          if gapStart then
+            gaps[#gaps + 1] = { fromSkill = gapStart, toSkill = s }
+            gapStart = nil
+          end
+          chosenBySkill[s] = bestRecipe
+          skillCost[s] = bestCost
+          totalEstimatedCost = totalEstimatedCost + bestCost
+          if bestCredited and bestCredited > 0 and bestRecipe[R_RESULT] then
+            local outId = bestRecipe[R_RESULT][RES_ID]
+            creditedSoFar[outId] = (creditedSoFar[outId] or 0) + bestCredited
+          end
+          prevRecipeId = bestRecipe[R_ID]
+        end
+      end
+    end
+
+    if gapStart then
+      gaps[#gaps + 1] = { fromSkill = gapStart, toSkill = toSkill }
+    end
+
+    -- Downstream intermediate demand & estimated raw purchase quantities
+    local nextDemand = {}
+    local nextQty = {}
+
+    local function addRawDemand(itemId, qty, atSkill, visited)
+      local _, qSource, craftRec = quoteMaterial(itemId, atSkill, estQtyMap, allowedPatterns, visited)
+      if qSource == "crafted" and craftRec and (not visited or not visited[itemId]) then
+        nextDemand[itemId] = (nextDemand[itemId] or 0) + qty
+        local subCrafts = qty / craftRec[R_OUTQTY]
+        local nextVisited = copySetWith(visited, itemId)
+        local mats = craftRec[R_MATS]
+        for i = 1, #mats do
+          addRawDemand(mats[i][1], subCrafts * mats[i][2], atSkill, nextVisited)
+        end
+      else
+        nextQty[itemId] = (nextQty[itemId] or 0) + qty
+      end
+    end
+
+    for s = fromSkill, toSkill - 1 do
+      local r = chosenBySkill[s]
+      if r then
+        local exp = mandatoryBySkill[s] and 1 or Solver.RiskAdjustedCraftsAtSkill(r, s, workingOvertimeRank, rngRisk)
+        local mats = r[R_MATS]
+        for i = 1, #mats do
+          local matId = mats[i][1]
+          local matQty = exp * mats[i][2]
+          if usedAsMaterial[matId] then
+            local producer = producerByItem[matId]
+            if producer and producer[R_MIN] <= s then
+              nextDemand[matId] = (nextDemand[matId] or 0) + matQty
+            end
+          end
+          addRawDemand(matId, matQty, s, nil)
+        end
+      end
+    end
+
+    return {
+      chosenBySkill = chosenBySkill,
+      gaps = gaps,
+      downstreamDemand = nextDemand,
+      estPurchaseQty = nextQty,
+      skillCost = skillCost,
+      totalEstimatedCost = totalEstimatedCost,
+    }
+  end
+
+  local function solveConverged(eligibleRecipes, allowedPatterns, fallbackRecipes)
+    local demand = {}
+    local estQty = {}
+    local result
+    for _ = 1, 3 do
+      result = runPass(eligibleRecipes, allowedPatterns, demand, estQty, fallbackRecipes)
+      demand = result.downstreamDemand
+      estQty = result.estPurchaseQty
+    end
+    return result
+  end
+
+  -- Partition trainer recipes & pattern recipes
+  local trainerRecipes = {}
+  local patternRecipes = {}
+  local unlimitedVendorPatterns = {}
+  for i = 1, #profRecipes do
+    local r = profRecipes[i]
+    local src = r[R_SOURCE]
+    if src == "trainer" then
+      trainerRecipes[#trainerRecipes + 1] = r
+    elseif src == "vendor_pattern" or src == "drop_pattern" then
+      local pCost = getPatternAcquisitionCost(r)
+      if pCost then
+        patternRecipes[#patternRecipes + 1] = r
+        if src == "vendor_pattern" and not r[R_PATLIM] then
+          unlimitedVendorPatterns[#unlimitedVendorPatterns + 1] = r
+        end
+      end
+    end
+  end
+
+  local fallbackPool = {}
+  for i = 1, #unlimitedVendorPatterns do
+    fallbackPool[#fallbackPool + 1] = unlimitedVendorPatterns[i]
+  end
+  for i = 1, #patternRecipes do
+    fallbackPool[#fallbackPool + 1] = patternRecipes[i]
+  end
+
+  local admittedPatterns = {}
+  local finalPass
+
+  if trainerOnly then
+    finalPass = solveConverged(trainerRecipes, admittedPatterns, fallbackPool)
+    local usedGapPattern = false
+    for s = fromSkill, toSkill - 1 do
+      local r = finalPass.chosenBySkill[s]
+      if r and r[R_SOURCE] ~= "trainer" then
+        admittedPatterns[r[R_ID]] = true
+        usedGapPattern = true
+      end
+    end
+    if usedGapPattern then
+      warnings[#warnings + 1] =
+        "No trainer recipe exists for part of this range — cheapest vendor/AH pattern added automatically."
+    end
+  else
+    local baseline = solveConverged(trainerRecipes, {}, fallbackPool)
+    local currentSkillCost = {}
+    for s, c in pairs(baseline.skillCost) do
+      currentSkillCost[s] = c
+    end
+    local activePool = {}
+    for i = 1, #trainerRecipes do
+      activePool[#activePool + 1] = trainerRecipes[i]
+    end
+    for s = fromSkill, toSkill - 1 do
+      local r = baseline.chosenBySkill[s]
+      if r and r[R_SOURCE] ~= "trainer" and not admittedPatterns[r[R_ID]] then
+        admittedPatterns[r[R_ID]] = true
+        activePool[#activePool + 1] = r
+      end
+    end
+
+    local minAllowedProb = GREEN_MIN_PROB[greenTolerance] or 0.01
+    local candidates = {}
+    for i = 1, #patternRecipes do
+      local p = patternRecipes[i]
+      if not admittedPatterns[p[R_ID]] and p[R_GREY] > fromSkill and p[R_MIN] < toSkill then
+        local pCost = getPatternAcquisitionCost(p)
+        if pCost then
+          local grossSavings = 0
+          local lo = math_max(fromSkill, p[R_MIN])
+          local hi = math_min(toSkill, p[R_GREY])
+          for s = lo, hi - 1 do
+            if not mandatoryBySkill[s] then
+              if Solver.SkillUpProbability(p, s, workingOvertimeRank) >= minAllowedProb then
+                local baseCost = currentSkillCost[s]
+                if baseCost ~= nil then
+                  local exp = Solver.RiskAdjustedCraftsAtSkill(p, s, workingOvertimeRank, rngRisk)
+                  local gross = craftGrossCost(p, s, baseline.estPurchaseQty, admittedPatterns)
+                  if gross then
+                    local resaleVal = getResaleUnitValue(p)
+                    local pSkillCost = (gross - resaleVal * p[R_OUTQTY]) * exp
+                    if pSkillCost < baseCost then
+                      grossSavings = grossSavings + (baseCost - pSkillCost)
+                    end
+                  end
+                end
+              end
+            end
+          end
+          if grossSavings > pCost then
+            candidates[#candidates + 1] = { recipe = p, netSavings = grossSavings - pCost }
+          end
+        end
+      end
+    end
+
+    table_sort(candidates, function(a, b)
+      return a.netSavings > b.netSavings
+    end)
+
+    local maxChecks = math_min(12, #candidates)
+    for idx = 1, maxChecks do
+      local p = candidates[idx].recipe
+      local pCost = getPatternAcquisitionCost(p)
+      if pCost then
+        local marginalSavings = 0
+        local lo = math_max(fromSkill, p[R_MIN])
+        local hi = math_min(toSkill, p[R_GREY])
+        local updates = {}
+        for s = lo, hi - 1 do
+          if not mandatoryBySkill[s] then
+            if Solver.SkillUpProbability(p, s, workingOvertimeRank) >= minAllowedProb then
+              local curCost = currentSkillCost[s]
+              if curCost ~= nil then
+                local exp = Solver.RiskAdjustedCraftsAtSkill(p, s, workingOvertimeRank, rngRisk)
+                local gross = craftGrossCost(p, s, baseline.estPurchaseQty, admittedPatterns)
+                if gross then
+                  local resaleVal = getResaleUnitValue(p)
+                  local pSkillCost = (gross - resaleVal * p[R_OUTQTY]) * exp
+                  if pSkillCost < curCost then
+                    marginalSavings = marginalSavings + (curCost - pSkillCost)
+                    updates[#updates + 1] = { s, pSkillCost }
+                  end
+                end
+              end
+            end
+          end
+        end
+        if marginalSavings > pCost then
+          admittedPatterns[p[R_ID]] = true
+          activePool[#activePool + 1] = p
+          for u = 1, #updates do
+            currentSkillCost[updates[u][1]] = updates[u][2]
+          end
+        end
+      end
+    end
+
+    finalPass = solveConverged(activePool, admittedPatterns, fallbackPool)
+  end
+
+  -- Merge consecutive skills with same recipe & accumulate exact geometric variance
+  local merged = {}
+  local rngSkillPoints = 0
+  for s = fromSkill, toSkill - 1 do
+    local r = finalPass.chosenBySkill[s]
+    if r then
+      local isMilestone = mandatoryBySkill[s] ~= nil
+      local p, mean, variance
+      if isMilestone then
+        p, mean, variance = 1, 1, 0
+      else
+        p, mean, variance = Solver.SkillUpStatsAtSkill(r, s, workingOvertimeRank)
+      end
+      if not isMilestone and p < 1.0 then
+        rngSkillPoints = rngSkillPoints + 1
+      end
+
+      local last = merged[#merged]
+      if
+        last
+        and last.recipe[R_ID] == r[R_ID]
+        and last.toSkill == s
+        and not last.isMilestone
+        and not isMilestone
+      then
+        last.toSkill = s + 1
+        last.expectedCrafts = last.expectedCrafts + mean
+        last.varianceSum = last.varianceSum + variance
+      else
+        merged[#merged + 1] = {
+          fromSkill = s,
+          toSkill = s + 1,
+          recipe = r,
+          expectedCrafts = mean,
+          varianceSum = variance,
+          craftSigma = 0,
+          crafts = 0,
+          isMilestone = isMilestone,
+        }
+      end
+    end
+  end
+
+  local riskZ = RNG_RISK_Z[rngRisk] or 0
+  local totalVarianceSum = 0
+  for i = 1, #merged do
+    local st = merged[i]
+    st.craftSigma = math_sqrt(st.varianceSum)
+    totalVarianceSum = totalVarianceSum + st.varianceSum
+    if st.isMilestone then
+      st.crafts = 1
+    else
+      st.crafts = math_max(1, math_ceil(st.expectedCrafts + riskZ * st.craftSigma))
+    end
+  end
+
+  -- Final exact accounting & shopping list reconciliation
+  local producedByStepIdx = {}
+  local availableIntermediates = {}
+  local ahTotals = {}
+  local vendorTotals = {}
+
+  local function recordPurchase(itemId, name, qty, source, isPattern, note)
+    if qty <= 0 then
+      return
+    end
+    local target = (source == "vendor") and vendorTotals or ahTotals
+    local prev = target[itemId]
+    if prev then
+      prev.qty = prev.qty + qty
+    else
+      target[itemId] = { qty = qty, name = name, isPattern = isPattern, note = note }
+    end
+  end
+
+  local estQtyFinal = finalPass.estPurchaseQty
+
+  local function resolveRawPurchase(itemId, name, qty, atSkill, visited)
+    local qCost, qSource, craftRec = quoteMaterial(itemId, atSkill, estQtyFinal, admittedPatterns, visited)
+    if not qCost then
+      return 0, "ah", 0
+    end
+    if qSource == "crafted" and craftRec and (not visited or not visited[itemId]) then
+      local subCrafts = math_ceil(qty / craftRec[R_OUTQTY])
+      local nextVisited = copySetWith(visited, itemId)
+      local subCost = 0
+      local mats = craftRec[R_MATS]
+      for i = 1, #mats do
+        local sc = resolveRawPurchase(mats[i][1], mats[i][3], subCrafts * mats[i][2], atSkill, nextVisited)
+        subCost = subCost + sc
+      end
+      return subCost, "crafted", (qty > 0 and round(subCost / qty) or qCost)
+    end
+
+    local buySource = (qSource == "vendor") and "vendor" or "ah"
+    recordPurchase(itemId, name, qty, buySource, false, nil)
+    return qCost * qty, buySource, qCost
+  end
+
+  local stepMaterials = {}
+  local stepDirectGross = {}
+  local stepPatternCost = {}
+  local stepTransferredOut = {}
+  local stepTransferredIn = {}
+  for i = 1, #merged do
+    stepTransferredOut[i] = 0
+    stepTransferredIn[i] = 0
+  end
+  local purchasedPatterns = {}
+
+  for i = 1, #merged do
+    local st = merged[i]
+    local r = st.recipe
+
+    local patCost = 0
+    local patId = r[R_PATID]
+    if r[R_SOURCE] ~= "trainer" and patId and not purchasedPatterns[patId] then
+      local pCost, pSource = getPatternAcquisitionCost(r)
+      if pCost then
+        patCost = pCost
+        purchasedPatterns[patId] = true
+        recordPurchase(patId, r[R_PATNAME] or ("Pattern: " .. r[R_NAME]), 1, pSource, true, r[R_NOTE])
+      end
+    end
+    stepPatternCost[i] = patCost
+
+    local matsBreakdown = {}
+    local directCost = 0
+    local mats = r[R_MATS]
+
+    for mIdx = 1, #mats do
+      local m = mats[mIdx]
+      local matId, matCount, matName = m[1], m[2], m[3]
+      local totalNeeded = st.crafts * matCount
+      local remainingNeed = totalNeeded
+      local consumedFromEarlier = 0
+      local consumedCost = 0
+
+      local pool = availableIntermediates[matId]
+      if pool and #pool > 0 then
+        for lIdx = 1, #pool do
+          local lot = pool[lIdx]
+          if remainingNeed <= 0 then
+            break
+          end
+          if lot.remaining > 0 then
+            local take = math_min(lot.remaining, remainingNeed)
+            local transfer = (take == lot.remaining) and lot.remainingCost
+              or round((lot.remainingCost * take) / lot.remaining)
+            lot.remaining = lot.remaining - take
+            lot.remainingCost = lot.remainingCost - transfer
+            remainingNeed = remainingNeed - take
+            consumedFromEarlier = consumedFromEarlier + take
+            consumedCost = consumedCost + transfer
+            stepTransferredOut[lot.stepIdx] = stepTransferredOut[lot.stepIdx] + transfer
+            stepTransferredIn[i] = stepTransferredIn[i] + transfer
+            local prodRec = producedByStepIdx[lot.stepIdx]
+            if prodRec then
+              prodRec.consumed = prodRec.consumed + take
+            end
+          end
+        end
+      end
+
+      local matSource = "crafted"
+      local unitCost = 0
+      if remainingNeed > 0 then
+        local resTotal, resSource = resolveRawPurchase(matId, matName, remainingNeed, st.fromSkill, nil)
+        directCost = directCost + resTotal
+        if resSource == "crafted" and pool and #pool > 0 then
+          local lastProd = producedByStepIdx[pool[#pool].stepIdx]
+          if lastProd then
+            lastProd.extraCraftedDownstream = lastProd.extraCraftedDownstream + remainingNeed
+          end
+        end
+        matSource = (consumedFromEarlier > 0 and resSource ~= "vendor") and "crafted" or resSource
+        unitCost = round((consumedCost + resTotal) / totalNeeded)
+      else
+        unitCost = totalNeeded > 0 and round(consumedCost / totalNeeded) or 0
+        matSource = "crafted"
+      end
+
+      matsBreakdown[#matsBreakdown + 1] = {
+        itemId = matId,
+        name = matName,
+        countPerCraft = matCount,
+        totalCount = totalNeeded,
+        source = matSource,
+        unitCost = unitCost,
+      }
+    end
+
+    stepMaterials[i] = matsBreakdown
+    stepDirectGross[i] = directCost
+
+    local res = r[R_RESULT]
+    if res and usedAsMaterial[res[RES_ID]] then
+      local outId = res[RES_ID]
+      local produced = st.crafts * r[R_OUTQTY]
+      producedByStepIdx[i] = {
+        itemId = outId,
+        produced = produced,
+        consumed = 0,
+        extraCraftedDownstream = 0,
+      }
+      local list = availableIntermediates[outId]
+      if not list then
+        list = {}
+        availableIntermediates[outId] = list
+      end
+      list[#list + 1] = { stepIdx = i, remaining = produced, remainingCost = directCost }
+    end
+  end
+
+  -- Build final shopping lists using exact final quantities on marginal curves
+  local ahShoppingList = {}
+  local vendorShoppingList = {}
+  local grossAhCost = 0
+  local vendorSuppliesCost = 0
+  local totalPatternCost = 0
+  local bagSavings = 0
+
+  for itemId, entry in pairs(ahTotals) do
+    local curve = priceLookup(itemId)
+    local unitPrice = curve and UnitCostForQuantity(curve, entry.qty) or 0
+    local owned = ownedCounts[itemId] or 0
+    local buyQty = useBags and math_max(0, entry.qty - owned) or entry.qty
+    local fullCost = unitPrice * entry.qty
+    local adjCost = unitPrice * buyQty
+    bagSavings = bagSavings + (fullCost - adjCost)
+    if entry.isPattern then
+      totalPatternCost = totalPatternCost + fullCost
+    else
+      grossAhCost = grossAhCost + fullCost
+    end
+    ahShoppingList[#ahShoppingList + 1] = {
+      itemId = itemId,
+      name = entry.name,
+      quantity = entry.qty,
+      owned = owned,
+      toBuy = buyQty,
+      unitPrice = unitPrice,
+      totalCost = fullCost,
+      remainingCost = adjCost,
+      source = "ah",
+      ahVolume = curve and curve[7] or nil,
+      isPattern = entry.isPattern,
+      note = entry.note,
+    }
+  end
+
+  for itemId, entry in pairs(vendorTotals) do
+    local item = Items[itemId]
+    local unitPrice = getVendorPrice(item, vendorDiscountPct) or 0
+    if entry.isPattern and unitPrice == 0 then
+      for idx = 1, #profRecipes do
+        local rec = profRecipes[idx]
+        if rec[R_PATID] == itemId then
+          local baseP = rec[R_PATVPRICE] or 0
+          local mult = math_max(0.7, 1 - math_max(0, vendorDiscountPct) / 100)
+          unitPrice = math_max(1, round(baseP * mult))
+          break
+        end
+      end
+    end
+    local owned = ownedCounts[itemId] or 0
+    local buyQty = useBags and math_max(0, entry.qty - owned) or entry.qty
+    local fullCost = unitPrice * entry.qty
+    local adjCost = unitPrice * buyQty
+    bagSavings = bagSavings + (fullCost - adjCost)
+    if entry.isPattern then
+      totalPatternCost = totalPatternCost + fullCost
+    else
+      vendorSuppliesCost = vendorSuppliesCost + fullCost
+    end
+    vendorShoppingList[#vendorShoppingList + 1] = {
+      itemId = itemId,
+      name = entry.name,
+      quantity = entry.qty,
+      owned = owned,
+      toBuy = buyQty,
+      unitPrice = unitPrice,
+      totalCost = fullCost,
+      remainingCost = adjCost,
+      source = "vendor",
+      isPattern = entry.isPattern,
+      note = entry.note,
+    }
+  end
+
+  table_sort(ahShoppingList, function(a, b)
+    if a.totalCost ~= b.totalCost then
+      return a.totalCost > b.totalCost
+    end
+    return a.itemId < b.itemId
+  end)
+  table_sort(vendorShoppingList, function(a, b)
+    if a.totalCost ~= b.totalCost then
+      return a.totalCost > b.totalCost
+    end
+    return a.itemId < b.itemId
+  end)
+
+  -- Build final RouteSteps with trainer milestones, notes & reconciled net costs
+  local profMeta = ns.PROFESSION_MAP and ns.PROFESSION_MAP[profession]
+  local trainerFaction = (faction == "horde") and "horde" or "alliance"
+
+  local steps = {}
+  local totalVendorSellBack = 0
+  local totalAhResale = 0
+  local totalCrafts = 0
+
+  local annotatedJourneyman = fromSkill >= 75
+  local annotatedExpert = fromSkill >= 150
+  local annotatedArtisan = fromSkill >= 225
+
+  for i = 1, #merged do
+    local st = merged[i]
+    local r = st.recipe
+    totalCrafts = totalCrafts + st.crafts
+
+    local prodInfo = producedByStepIdx[i]
+    local totalProduced = st.crafts * r[R_OUTQTY]
+    local consumedUnits = prodInfo and prodInfo.consumed or 0
+    local surplusUnits = math_max(0, totalProduced - consumedUnits)
+
+    local resaleVal, resaleSrc = getResaleUnitValue(r)
+    local resaleCredit = st.isMilestone and 0 or (surplusUnits * resaleVal)
+
+    if resaleSrc == "ah" then
+      totalAhResale = totalAhResale + resaleCredit
+    elseif resaleSrc == "vendor" then
+      totalVendorSellBack = totalVendorSellBack + resaleCredit
+    end
+
+    local stepGross = stepDirectGross[i] + stepTransferredIn[i]
+    local stepPat = stepPatternCost[i]
+    local stepInterCredit = stepTransferredOut[i]
+    local stepNet = stepGross + stepPat - stepInterCredit - resaleCredit
+
+    local notes = {}
+    if st.isMilestone then
+      notes[#notes + 1] = "Mandatory Enchanting Rod milestone"
+    end
+    if not annotatedJourneyman and st.toSkill > 75 then
+      notes[#notes + 1] = "Train Journeyman (cap 150) at skill 50-75"
+      annotatedJourneyman = true
+    end
+    if not annotatedExpert and st.toSkill > 150 and profMeta then
+      notes[#notes + 1] = "Train Expert (cap 225): " .. profMeta.trainers[trainerFaction].expert
+      annotatedExpert = true
+    end
+    if not annotatedArtisan and st.toSkill > 225 and profMeta then
+      notes[#notes + 1] = "Train Artisan (cap 300): " .. profMeta.trainers[trainerFaction].artisan
+      annotatedArtisan = true
+    end
+    if consumedUnits > 0 then
+      local extra = prodInfo and prodInfo.extraCraftedDownstream or 0
+      local totalToCraft = totalProduced + extra
+      if consumedUnits >= totalProduced then
+        if extra > 0 then
+          notes[#notes + 1] = string.format(
+            "Craft all %dx up front (%dx for skill + %dx for later steps - 0g waste)",
+            totalToCraft,
+            totalProduced,
+            extra
+          )
+        else
+          notes[#notes + 1] = string.format("All %dx reused in later steps (0g waste)", totalProduced)
+        end
+      else
+        notes[#notes + 1] = string.format("%dx reused downstream, %dx vendored", consumedUnits, surplusUnits)
+      end
+    end
+    if profession == "enchanting" and not r[R_RESULT] then
+      notes[#notes + 1] = "Overwrite on own bracer/boots/cloak (0g sell-back)"
+    end
+    if r[R_SOURCE] ~= "trainer" then
+      notes[#notes + 1] = r[R_NOTE]
+        or (r[R_SOURCE] == "vendor_pattern"
+          and ("Vendor pattern: " .. (r[R_PATNAME] or r[R_NAME]))
+          or ("AH pattern: " .. (r[R_PATNAME] or r[R_NAME])))
+    end
+    if r[R_STATIONS] and #r[R_STATIONS] > 0 then
+      notes[#notes + 1] = "Requires " .. table_concat(r[R_STATIONS], ", ")
+    end
+
+    local resaleSource = "none"
+    if consumedUnits > 0 and surplusUnits == 0 then
+      resaleSource = "intermediate"
+    elseif resaleCredit > 0 then
+      resaleSource = resaleSrc
+    end
+
+    steps[#steps + 1] = {
+      fromSkill = st.fromSkill,
+      toSkill = st.toSkill,
+      recipeId = r[R_ID],
+      recipeName = r[R_NAME],
+      yellowSkill = r[R_YELLOW],
+      greySkill = r[R_GREY],
+      outputQuantity = r[R_OUTQTY],
+      resultItemId = r[R_RESULT] and r[R_RESULT][RES_ID] or nil,
+      sourceType = r[R_SOURCE],
+      crafts = st.crafts,
+      expectedCrafts = round1(st.expectedCrafts),
+      craftSigma = round1(st.craftSigma),
+      grossCost = stepGross,
+      resaleCredit = resaleCredit,
+      intermediateCredit = stepInterCredit,
+      patternCost = stepPat,
+      netCost = stepNet,
+      resaleSource = resaleSource,
+      materials = stepMaterials[i],
+      notes = notes,
+      isMilestone = st.isMilestone,
+    }
+  end
+
+  local netCost = grossAhCost + vendorSuppliesCost + totalPatternCost - totalVendorSellBack - totalAhResale
+  local outOfPocketNet = netCost - (useBags and bagSavings or 0)
+
+  if priceSourceKind == "blizzard" or priceSourceKind == "scan" then
+    local thinParts = {}
+    for i = 1, #ahShoppingList do
+      local x = ahShoppingList[i]
+      if x.ahVolume and x.ahVolume > 0 and x.toBuy > x.ahVolume and #thinParts < 3 then
+        thinParts[#thinParts + 1] = string.format("%s (need %d, %d listed)", x.name, x.toBuy, x.ahVolume)
+      end
+    end
+    if #thinParts > 0 then
+      warnings[#warnings + 1] = "Thin AH supply for " .. table_concat(thinParts, ", ") .. " — slippage priced in."
+    end
+  end
+
+  return {
+    options = {
+      profession = profession,
+      fromSkill = fromSkill,
+      toSkill = toSkill,
+      faction = faction,
+      workingOvertimeRank = workingOvertimeRank,
+      vendorDiscountPct = vendorDiscountPct,
+      trainerOnly = trainerOnly,
+      greenTolerance = greenTolerance,
+      rngRisk = rngRisk,
+      includeAhResale = includeAhResale,
+      useBags = useBags,
+    },
+    steps = steps,
+    ahShoppingList = ahShoppingList,
+    vendorShoppingList = vendorShoppingList,
+    totals = {
+      netCost = netCost,
+      outOfPocketNet = outOfPocketNet,
+      bagSavings = bagSavings,
+      grossAhCost = grossAhCost,
+      vendorSuppliesCost = vendorSuppliesCost,
+      patternCost = totalPatternCost,
+      vendorSellBack = totalVendorSellBack,
+      ahResaleValue = totalAhResale,
+      totalCrafts = totalCrafts,
+      routeSigmaCrafts = round1(math_sqrt(totalVarianceSum)),
+      rngSkillPoints = rngSkillPoints,
+    },
+    gaps = finalPass.gaps,
+    warnings = warnings,
+  }
+end

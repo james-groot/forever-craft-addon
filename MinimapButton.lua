@@ -1,0 +1,147 @@
+-- MinimapButton.lua — Draggable minimap toggle button for Forever Craft
+local _, ns = ...
+
+local MinimapButton = {}
+ns.MinimapButton = MinimapButton
+
+local button = nil
+local RADIUS = 80
+
+local function updatePosition(angleDeg)
+  if not button then
+    return
+  end
+  local rad = math.rad(angleDeg or 220)
+  local x = math.cos(rad) * RADIUS
+  local y = math.sin(rad) * RADIUS
+  button:ClearAllPoints()
+  button:SetPoint("CENTER", Minimap, "CENTER", x, y)
+end
+
+function MinimapButton.Init()
+  if not CreateFrame or not Minimap then
+    return
+  end
+
+  button = CreateFrame("Button", "ForeverCraftMinimapButton", Minimap)
+  button:SetSize(32, 32)
+  button:SetFrameStrata("MEDIUM")
+  button:SetFrameLevel(8)
+  button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  button:RegisterForDrag("LeftButton")
+  button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+
+  -- Dark circular backdrop matching Forever Craft's obsidian palette
+  local bg = button:CreateTexture(nil, "BACKGROUND")
+  bg:SetSize(21, 21)
+  bg:SetPoint("CENTER", 0, 0)
+  bg:SetColorTexture(0.067, 0.082, 0.118, 0.96)
+
+  -- Subtle inner gold ring accent
+  local inner = button:CreateTexture(nil, "ARTWORK")
+  inner:SetSize(20, 20)
+  inner:SetPoint("CENTER", 0, 0)
+  inner:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask")
+  inner:SetVertexColor(0.11, 0.13, 0.19, 0.95)
+
+  -- Golden "FC" emblem text
+  local label = button:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  label:SetPoint("CENTER", 0, 0)
+  label:SetText("|cfff2c95cFC|r")
+
+  -- Native WoW minimap ring border
+  local border = button:CreateTexture(nil, "OVERLAY")
+  border:SetSize(53, 53)
+  border:SetPoint("TOPLEFT", 0, 0)
+  border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+
+  local angle = (ForeverCraftDB and ForeverCraftDB.minimapAngle) or 220
+  updatePosition(angle)
+
+  local isDragging = false
+  button:SetScript("OnDragStart", function(self)
+    isDragging = true
+    self:SetScript("OnUpdate", function()
+      local mx, my = Minimap:GetCenter()
+      local cx, cy = GetCursorPosition()
+      local scale = Minimap:GetEffectiveScale()
+      cx, cy = cx / scale, cy / scale
+      local deg = math.deg(math.atan2(cy - my, cx - mx))
+      if ForeverCraftDB then
+        ForeverCraftDB.minimapAngle = deg
+      end
+      updatePosition(deg)
+    end)
+  end)
+
+  button:SetScript("OnDragStop", function(self)
+    isDragging = false
+    self:SetScript("OnUpdate", nil)
+  end)
+
+  button:SetScript("OnClick", function(_, mouseButton)
+    if isDragging then
+      return
+    end
+    if mouseButton == "RightButton" then
+      if ns.PriceSource and ns.PriceSource.IsAuctionHouseOpen() then
+        local prof = (ForeverCraftCharDB and ForeverCraftCharDB.options and ForeverCraftCharDB.options.profession)
+          or "tailoring"
+        ns.PriceSource.StartScan(prof, IsShiftKeyDown and IsShiftKeyDown())
+      else
+        if ns.SyncCharacterToWizard then
+          ns.SyncCharacterToWizard(true)
+        end
+        if ns.UI then
+          ns.UI.Show()
+        end
+      end
+    else
+      if ns.UI then
+        ns.UI.Toggle()
+      end
+    end
+  end)
+
+  button:SetScript("OnEnter", function(self)
+    if not GameTooltip then
+      return
+    end
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:AddLine("|cfff2c95cForever Craft|r", 1, 1, 1)
+
+    local res = ns.lastResult
+    if res and res.options and ns.PROFESSION_MAP then
+      local pMeta = ns.PROFESSION_MAP[res.options.profession]
+      local pName = pMeta and pMeta.name or res.options.profession
+      GameTooltip:AddDoubleLine(
+        string.format("%s (%d -> %d)", pName, res.options.fromSkill, res.options.toSkill),
+        ns.Pricing.FormatCopper(res.options.useBags and res.totals.outOfPocketNet or res.totals.netCost),
+        0.81,
+        0.84,
+        0.89
+      )
+    end
+
+    if ns.PriceSource then
+      local statusText = ns.PriceSource.GetStatusSummary()
+      GameTooltip:AddLine("Prices: " .. statusText, 0.54, 0.58, 0.65)
+    end
+
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("|cffcfd5e2Left-click:|r Open optimizer", 0.7, 0.75, 0.82)
+    if ns.PriceSource and ns.PriceSource.IsAuctionHouseOpen() then
+      GameTooltip:AddLine("|cfff2c95cRight-click:|r Live AH scan", 0.7, 0.75, 0.82)
+    else
+      GameTooltip:AddLine("|cffcfd5e2Right-click:|r Sync character skill & open", 0.7, 0.75, 0.82)
+    end
+    GameTooltip:AddLine("|cff7c8496Drag to reposition|r")
+    GameTooltip:Show()
+  end)
+
+  button:SetScript("OnLeave", function()
+    if GameTooltip then
+      GameTooltip:Hide()
+    end
+  end)
+end

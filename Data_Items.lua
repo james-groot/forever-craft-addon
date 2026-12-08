@@ -151,7 +151,6 @@ ns.Items = {}
   I[2864]={"Runed Copper Breastplate",630,nil,false,false}
   I[2865]={"Rough Bronze Leggings",577,nil,false,false}
   I[2866]={"Rough Bronze Cuirass",601,nil,false,false}
-  I[2867]={"Rough Bronze Bracers",317,nil,false,false}
   I[2868]={"Patterned Bronze Bracers",507,nil,false,false}
   I[2869]={"Silvered Bronze Breastplate",1831,nil,false,false}
   I[2870]={"Shining Silver Breastplate",2935,nil,false,false}
@@ -169,7 +168,6 @@ ns.Items = {}
   I[2996]={"Bolt of Linen Cloth",40,nil,false,false}
   I[2997]={"Bolt of Woolen Cloth",100,nil,false,false}
   I[3013]={"Scroll of Protection",25,nil,true,false}
-  I[3030]={"Razor Arrow",0,2,false,false}
   I[3172]={"Boar Intestines",18,nil,false,false}
   I[3173]={"Bear Meat",15,nil,false,false}
   I[3174]={"Spider Ichor",16,nil,false,false}
@@ -404,11 +402,11 @@ ns.Items = {}
   I[4355]={"Pattern: Icy Cloak",375,nil,false,false}
   I[4356]={"Pattern: Star Belt",375,nil,false,false}
   I[4357]={"Rough Blasting Powder",4,nil,true,false}
+  I[4358]={"Rough Dynamite",30,nil,false,false}
+  I[4359]={"Handful of Copper Bolts",12,nil,false,false}
 end)(ns.Items);
 
 (function(I)
-  I[4358]={"Rough Dynamite",30,nil,false,false}
-  I[4359]={"Handful of Copper Bolts",12,nil,false,false}
   I[4360]={"Rough Copper Bomb",60,nil,false,false}
   I[4361]={"Copper Tube",120,nil,true,false}
   I[4362]={"Rough Boomstick",187,nil,false,false}
@@ -607,7 +605,6 @@ end)(ns.Items);
   I[6240]={"Blue Linen Vest",161,nil,false,false}
   I[6241]={"White Linen Robe",99,nil,false,false}
   I[6242]={"Blue Linen Robe",243,nil,false,false}
-  I[6243]={"Green Woolen Robe",445,nil,false,false}
   I[6260]={"Blue Dye",12,50,false,false}
   I[6261]={"Orange Dye",250,1000,false,false}
   I[6263]={"Blue Overalls",589,nil,false,false}
@@ -681,9 +678,7 @@ end)(ns.Items);
   I[6712]={"Practice Lock",12,nil,false,false}
   I[6714]={"Ez-Thro Dynamite",75,nil,false,false}
   I[6716]={"Schematic: EZ-Thro Dynamite",200,nil,false,false}
-  I[6730]={"Ironforge Chain",298,nil,false,false}
   I[6731]={"Ironforge Breastplate",690,nil,false,false}
-  I[6733]={"Ironforge Gauntlets",1145,nil,false,false}
   I[6735]={"Plans: Ironforge Breastplate",150,nil,false,false}
   I[6786]={"Simple Dress",59,nil,false,false}
   I[6787]={"White Woolen Dress",466,nil,false,false}
@@ -695,7 +690,6 @@ end)(ns.Items);
   I[6890]={"Smoked Bear Meat",6,nil,false,false}
   I[6892]={"Recipe: Smoked Bear Meat",62,250,false,false}
   I[7026]={"Linen Belt",22,nil,false,false}
-  I[7027]={"Boots of Darkness",1125,nil,false,false}
   I[7046]={"Azure Silk Pants",1494,nil,false,false}
   I[7047]={"Hands of Darkness",824,nil,false,false}
   I[7048]={"Azure Silk Hood",745,nil,false,false}
@@ -807,16 +801,15 @@ end)(ns.Items);
   I[7920]={"Mithril Plate Pants",8053,nil,false,false}
   I[7921]={"Heavy Mithril Pants",5387,nil,false,false}
   I[7922]={"Steel Plate Helm",1944,nil,false,false}
-end)(ns.Items);
-
-(function(I)
   I[7924]={"Mithril Plate Bracers",4103,nil,false,false}
-  I[7925]={"Mithril Plate Gloves",4447,nil,false,false}
   I[7926]={"Ornate Mithril Pants",5952,nil,false,false}
   I[7927]={"Ornate Mithril Gloves",2987,nil,false,false}
   I[7928]={"Ornate Mithril Shoulders",4857,nil,false,false}
   I[7929]={"Orcish War Leggings",7739,nil,false,false}
   I[7930]={"Heavy Mithril Breastplate",7045,nil,false,false}
+end)(ns.Items);
+
+(function(I)
   I[7931]={"Mithril Coif",7955,nil,false,false}
   I[7932]={"Mithril Plate Shoulders",8661,nil,false,false}
   I[7933]={"Heavy Mithril Boots",5769,nil,false,false}
@@ -1098,7 +1091,6 @@ end)(ns.Items);
   I[10562]={"Hi-Explosive Bomb",750,nil,false,false}
   I[10576]={"Mithril Mechanical Dragonling",6000,nil,false,false}
   I[10577]={"Goblin Mortar",2000,nil,false,false}
-  I[10579]={"Explosive Arrow",0,nil,false,false}
   I[10586]={"The Big One",750,nil,false,false}
   I[10587]={"Goblin Bomb Dispenser",1500,nil,false,false}
   I[10588]={"Goblin Rocket Helmet",5834,nil,false,false}
@@ -1118,7 +1110,6 @@ end)(ns.Items);
   I[10646]={"Goblin Sapper Charge",500,nil,false,false}
   I[10713]={"Plans: Inlaid Mithril Cylinder",500,nil,false,false}
   I[10716]={"Gnomish Shrink Ray",750,nil,false,false}
-  I[10719]={"Mobile Alarm",1500,nil,false,false}
   I[10720]={"Gnomish Net-o-Matic Projector",750,nil,false,false}
   I[10721]={"Gnomish Harm Prevention Belt",3317,nil,false,false}
   I[10724]={"Gnomish Rocket Boots",4697,nil,false,false}
@@ -1210,9 +1201,6 @@ end)(ns.Items);
   I[12190]={"Dreamless Sleep Potion",250,nil,false,false}
   I[12202]={"Tiger Meat",87,nil,false,false}
   I[12203]={"Red Wolf Meat",87,nil,false,false}
-end)(ns.Items);
-
-(function(I)
   I[12204]={"Heavy Kodo Meat",112,nil,false,false}
   I[12205]={"White Spider Meat",112,nil,false,false}
   I[12206]={"Tender Crab Meat",112,nil,false,false}
@@ -1222,6 +1210,9 @@ end)(ns.Items);
   I[12210]={"Roast Raptor",300,nil,false,false}
   I[12212]={"Jungle Stew",300,nil,false,false}
   I[12213]={"Carrion Surprise",300,nil,false,false}
+end)(ns.Items);
+
+(function(I)
   I[12214]={"Mystery Stew",300,nil,false,false}
   I[12215]={"Heavy Kodo Stew",300,nil,false,false}
   I[12216]={"Spiced Chili Crab",300,nil,false,false}
@@ -1331,9 +1322,6 @@ end)(ns.Items);
   I[12728]={"Pattern: Invulnerable Mail",20000,nil,false,false}
   I[12735]={"Frayed Abomination Stitching",0,nil,false,true}
   I[12753]={"Skin of Shadow",0,nil,false,true}
-  I[12764]={"Thorium Greatsword",23534,nil,false,false}
-  I[12769]={"Bleakwood Hew",46154,nil,false,false}
-  I[12772]={"Inlaid Thorium Hammer",38871,nil,false,false}
   I[12773]={"Ornate Thorium Handaxe",33079,nil,false,false}
   I[12774]={"Dawn's Edge",36044,nil,false,false}
   I[12775]={"Huge Thorium Battleaxe",41827,nil,false,false}
@@ -1346,13 +1334,11 @@ end)(ns.Items);
   I[12790]={"Arcanite Champion",74619,nil,false,false}
   I[12792]={"Volcanic Hammer",39255,nil,false,false}
   I[12794]={"Masterwork Stormhammer",56304,nil,false,false}
-  I[12795]={"Blood Talon",48821,nil,false,false}
   I[12796]={"Hammer of the Titans",70912,nil,false,false}
   I[12797]={"Frostguard",56943,nil,false,false}
   I[12798]={"Annihilator",57150,nil,false,false}
   I[12799]={"Large Opal",7000,nil,false,false}
   I[12800]={"Azerothian Diamond",10000,nil,false,false}
-  I[12802]={"Darkspear",62177,nil,false,false}
   I[12803]={"Living Essence",500,nil,false,false}
   I[12804]={"Powerful Mojo",2000,nil,false,false}
   I[12808]={"Essence of Undeath",1000,nil,false,false}
@@ -1613,9 +1599,6 @@ end)(ns.Items);
   I[15073]={"Chimeric Boots",11530,nil,false,false}
   I[15074]={"Chimeric Gloves",6867,nil,false,false}
   I[15075]={"Chimeric Vest",18449,nil,false,false}
-end)(ns.Items);
-
-(function(I)
   I[15076]={"Heavy Scorpid Vest",16604,nil,false,false}
   I[15077]={"Heavy Scorpid Bracers",7615,nil,false,false}
   I[15078]={"Heavy Scorpid Gauntlet",9649,nil,false,false}
@@ -1630,6 +1613,9 @@ end)(ns.Items);
   I[15087]={"Wicked Leather Pants",17892,nil,false,false}
   I[15088]={"Wicked Leather Belt",9901,nil,false,false}
   I[15090]={"Runic Leather Armor",22002,nil,false,false}
+end)(ns.Items);
+
+(function(I)
   I[15091]={"Runic Leather Gauntlets",7195,nil,false,false}
   I[15092]={"Runic Leather Bracers",7656,nil,false,false}
   I[15093]={"Runic Leather Belt",8368,nil,false,false}
@@ -1637,7 +1623,6 @@ end)(ns.Items);
   I[15095]={"Runic Leather Pants",20885,nil,false,false}
   I[15096]={"Runic Leather Shoulders",17332,nil,false,false}
   I[15138]={"Onyxia Scale Cloak",14922,nil,false,false}
-  I[15141]={"Onyxia Scale Breastplate",41937,nil,false,false}
   I[15407]={"Cured Rugged Hide",500,nil,false,false}
   I[15408]={"Heavy Scorpid Scale",500,nil,false,false}
   I[15409]={"Refined Deeprock Salt",1000,nil,false,false}
@@ -1828,7 +1813,6 @@ end)(ns.Items);
   I[17723]={"Green Holiday Shirt",750,nil,false,false}
   I[17724]={"Pattern: Green Holiday Shirt",375,nil,false,false}
   I[17725]={"Formula: Enchant Weapon - Winter's Might",750,nil,false,false}
-  I[17967]={"Refined Scale of Onyxia",5000,nil,false,false}
   I[18045]={"Tender Wolf Steak",300,nil,false,false}
   I[18046]={"Recipe: Tender Wolf Steak",3000,12000,false,false}
   I[18160]={"Recipe: Thistle Tea",50,nil,false,true}
@@ -2016,9 +2000,6 @@ end)(ns.Items);
   I[20002]={"Greater Dreamless Sleep Potion",1000,nil,false,false}
   I[20004]={"Major Troll's Blood Elixir",1000,nil,false,false}
   I[20007]={"Mageblood Elixir",1000,nil,false,false}
-end)(ns.Items);
-
-(function(I)
   I[20008]={"Living Action Potion",600,nil,false,false}
   I[20011]={"Recipe: Mageblood Elixir",12500,nil,false,true}
   I[20012]={"Recipe: Greater Dreamless Sleep",12500,nil,false,true}
@@ -2035,6 +2016,9 @@ end)(ns.Items);
   I[20381]={"Dreamscale",5000,nil,false,false}
   I[20382]={"Pattern: Dreamscale Breastplate",15000,nil,false,false}
   I[20424]={"Sandworm Meat",175,nil,false,false}
+end)(ns.Items);
+
+(function(I)
   I[20452]={"Smoked Desert Dumplings",250,nil,false,false}
   I[20476]={"Sandstalker Bracers",16401,nil,false,false}
   I[20477]={"Sandstalker Gauntlets",16898,nil,false,false}
@@ -2231,7 +2215,6 @@ end)(ns.Items);
   I[210781]={"Phoenix Bindings",744,nil,false,false}
   I[211247]={"Pattern: Phoenix Bindings",1000,nil,false,true}
   I[211427]={"Soul Vessel",0,nil,false,false}
-  I[211845]={"Blackfathom Sharpening Stone",125,nil,false,false}
   I[212230]={"Schematic: Soul Vessel",675,nil,false,true}
   I[213369]={"Faintly Glowing Leather",280,nil,false,false}
   I[213370]={"Irradiated Leather Scraps",0,nil,false,false}
@@ -2257,7 +2240,6 @@ end)(ns.Items);
   I[215431]={"Schematic: High-Yield Radiation Bomb",1280,nil,false,true}
   I[215432]={"Schematic: Ez-Thro Radiation Bomb",1280,nil,false,true}
   I[217287]={"Greater Mystic Wand",600,nil,false,false}
-  I[217308]={"Enchanted Sigil: Innovation",0,nil,false,false}
   I[217398]={"Lesser Arcane Elixir",400,nil,false,false}
   I[217399]={"Recipe: Lesser Arcane Elixir",5000,nil,false,true}
   I[220606]={"Idol of the Dream",11850,nil,false,false}
@@ -2269,7 +2251,6 @@ end)(ns.Items);
   I[228121]={"Pattern: Leather-Reinforced Runecloth Bag",0,nil,false,false}
   I[228175]={"Libram of Holy Alacrity",0,nil,false,false}
   I[228176]={"Totem of Thunder",0,nil,false,false}
-  I[228978]={"Enchanted Sigil: Flowing Waters",0,nil,false,false}
   I[228980]={"Conductive Shield Coating",400,nil,false,false}
   I[228981]={"Formula: Conductive Shield Coating",5000,nil,false,true}
   I[228982]={"Formula: Enchant Shield - Law of Nature",25000,nil,false,true}
@@ -2419,9 +2400,6 @@ end)(ns.Items);
   I[249535]={"Formula: Enchant Gloves - Natural Power",1500,nil,true,true}
   I[249536]={"Formula: Enchant Gloves - Holy Power",1500,nil,true,true}
   I[249537]={"Formula: Brilliant Wand",1375,nil,true,true}
-end)(ns.Items);
-
-(function(I)
   I[249538]={"Formula: Enchant Bracer - Superior Intellect",1500,nil,true,true}
   I[249539]={"Formula: Enchant Bracer - Superior Deflection",1500,nil,true,true}
   I[249726]={"Azerothium Bar",3000,nil,false,false}
@@ -2441,6 +2419,9 @@ end)(ns.Items);
   I[249879]={"Recipe: Peace Tea",10,nil,false,true}
   I[249880]={"Recipe: Royal Tea",1875,nil,false,true}
   I[249881]={"Recipe: Root Tea",1875,nil,false,true}
+end)(ns.Items);
+
+(function(I)
   I[249882]={"Recipe: Triage Tea",1875,nil,false,true}
   I[249883]={"Recipe: Sunny Tea",1875,nil,false,true}
   I[249884]={"Recipe: Sage's Tea",1875,nil,false,true}
@@ -2822,9 +2803,6 @@ end)(ns.Items);
   I[251433]={"Plans: Officer's Wristguard",1125,nil,true,true}
   I[251434]={"Plans: Sentinel's Wristguard",1125,nil,true,true}
   I[251435]={"Plans: Warder's Wristguard",1125,nil,true,true}
-end)(ns.Items);
-
-(function(I)
   I[251436]={"Plans: Prefect's Wristguard",1125,nil,true,true}
   I[251437]={"Plans: Justicar's Wristguards",1125,nil,true,true}
   I[251438]={"Plans: Blessed Plate Pauldrons",3000,nil,false,true}
@@ -2844,6 +2822,9 @@ end)(ns.Items);
   I[251452]={"Plans: Martyr's Legplates",5000,nil,false,true}
   I[251453]={"Plans: Breastplate of Salvation",5000,nil,false,true}
   I[251454]={"Plans: Brass Knuckles",300,nil,false,true}
+end)(ns.Items);
+
+(function(I)
   I[251455]={"Plans: Bronze Dory",400,nil,false,true}
   I[251456]={"Plans: Iron Fists",750,nil,false,true}
   I[251457]={"Plans: Steel Spear",1100,nil,false,true}
@@ -3225,9 +3206,6 @@ end)(ns.Items);
   I[253894]={"Pattern: Flame Boots",300,nil,true,true}
   I[253895]={"Shadow Boots",325,nil,false,false}
   I[253896]={"Pattern: Shadow Boots",300,nil,true,true}
-end)(ns.Items);
-
-(function(I)
   I[253897]={"Pearly Boots",328,nil,false,false}
   I[253898]={"Pattern: Pearly Boots",300,nil,true,true}
   I[253899]={"Shining Boots",330,nil,false,false}
@@ -3247,6 +3225,9 @@ end)(ns.Items);
   I[253913]={"Pristine Gloves",327,nil,false,false}
   I[253914]={"Pattern: Pristine Gloves",375,nil,true,true}
   I[253915]={"Silky Gloves",330,nil,false,false}
+end)(ns.Items);
+
+(function(I)
   I[253916]={"Pattern: Silky Gloves",375,nil,true,true}
   I[253917]={"Flame Gloves",341,nil,false,false}
   I[253918]={"Pattern: Flame Gloves",375,nil,true,true}
@@ -3628,9 +3609,6 @@ end)(ns.Items);
   I[273927]={"Boots of Conviction",20168,nil,false,false}
   I[273928]={"Grimstitch Pants",34666,nil,false,false}
   I[273929]={"Grimstitch Gloves",17534,nil,false,false}
-end)(ns.Items);
-
-(function(I)
   I[273930]={"Grimstitch Spaulders",26260,nil,false,false}
   I[273931]={"Grimstitch Boots",26357,nil,false,false}
   I[273932]={"Spiritcaller Leggings",42209,nil,false,false}
@@ -3650,6 +3628,9 @@ end)(ns.Items);
   I[273946]={"Shoulders of Glory",36056,nil,false,false}
   I[273947]={"Greaves of Glory",36187,nil,false,false}
   I[273948]={"Legguards of Glory",48523,nil,false,false}
+end)(ns.Items);
+
+(function(I)
   I[273949]={"Handguards of Glory",24490,nil,false,false}
   I[273950]={"Pauldrons of Glory",36593,nil,false,false}
   I[273951]={"Sabatons of Glory",36724,nil,false,false}
@@ -4031,9 +4012,6 @@ end)(ns.Items);
   I[285287]={"Schematic: Satchel of Iron Bombs",1000,nil,true,true}
   I[285288]={"Schematic: Satchel of Dark Iron Bombs",1000,nil,true,true}
   I[285289]={"Plans: Cracked Blacksmith Hammer",1000,nil,true,true}
-end)(ns.Items);
-
-(function(I)
   I[285290]={"Plans: Mithril Blacksmith Hammer",1000,nil,true,true}
   I[285291]={"Plans: Arcanite Blacksmith Hammer",1000,nil,true,true}
   I[286076]={"Schematic: Small Purple Rocket",175,nil,false,true}

@@ -831,12 +831,25 @@ function UI.Build()
 
   local routeScroll = CreateFrame("ScrollFrame", "ForeverCraftRouteScroll", leftPanel, "UIPanelScrollFrameTemplate")
   routeScroll:SetPoint("TOPLEFT", 2, -53)
-  routeScroll:SetPoint("BOTTOMRIGHT", -24, 4)
+  routeScroll:SetPoint("BOTTOMRIGHT", -24, 22)
 
   routeScrollChild = CreateFrame("Frame", nil, routeScroll)
   routeScrollChild:SetWidth(LEFT_W - 26)
   routeScrollChild:SetHeight(1)
   routeScroll:SetScrollChild(routeScrollChild)
+
+  local routeFoot = makeBox("Frame", nil, leftPanel)
+  routeFoot:SetPoint("BOTTOMLEFT", 0, 0)
+  routeFoot:SetPoint("BOTTOMRIGHT", 0, 0)
+  routeFoot:SetHeight(20)
+  stylePanel(routeFoot, C.bgInset, C.border)
+
+  local routeFootTxt = routeFoot:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  routeFootTxt:SetPoint("LEFT", 10, 0)
+  routeFootTxt:SetPoint("RIGHT", -10, 0)
+  routeFootTxt:SetJustifyH("LEFT")
+  routeFootTxt:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
+  routeFootTxt:SetText("Trainer tiers/locations reflect Classic Era data — double-check your city trainer in WoW: Forever.")
 
   -- Right panel: Shopping list
   local rightPanel = makeBox("Frame", nil, mainFrame)

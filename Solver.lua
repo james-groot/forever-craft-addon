@@ -669,7 +669,15 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
 
       local grossTotal = grossPerCraft * expCrafts
       local timeCost = expCrafts * getTimePenaltyPerCraft(r)
-      local objectiveCost = grossTotal - effectiveCreditTotal + timeCost
+      local patternAmortizedCost = 0
+      if r[R_SOURCE] ~= "trainer" and not allowedPatterns[r[R_ID]] then
+        local pCost = getPatternAcquisitionCost(r)
+        if not pCost then
+          return nil
+        end
+        patternAmortizedCost = pCost / math_min(20, math_max(1, spanHi - spanLo))
+      end
+      local objectiveCost = grossTotal - effectiveCreditTotal + timeCost + patternAmortizedCost
       return objectiveCost, expCrafts, creditedUnits
     end
 

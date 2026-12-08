@@ -1,4 +1,5 @@
--- PriceSource.lua — Live AH price adapters (aux, Auctionator, TSM), built-in AH scanner,
+-- PriceSource.lua — Live AH price adapters (auxForever, aux, Auctionator, TSM),
+-- built-in AH scanner (C_AuctionHouse for WoW: Forever 1.60.1 + Classic fallback),
 -- and bundled fallback snapshot for Forever Craft.
 local _, ns = ...
 
@@ -8,11 +9,13 @@ ns.PriceSource = PriceSource
 local scanState = {
   active = false,
   mode = nil, -- "full" | "targeted"
+  api = nil, -- "modern" | "legacy"
   queue = nil,
   index = 0,
   total = 0,
   waitingForResult = false,
   waitStart = 0,
+  lastQueryAt = 0,
   listingsByItem = {},
   scannedCount = 0,
   lastProgressText = "",
@@ -20,6 +23,24 @@ local scanState = {
 
 local ahOpen = false
 local scanFrame = nil
+
+local function safeRegisterEvent(frame, eventName)
+  if ns.SafeRegisterEvent then
+    return ns.SafeRegisterEvent(frame, eventName)
+  end
+  if not frame or not frame.RegisterEvent or not eventName then
+    return false
+  end
+  if C_EventUtils and C_EventUtils.IsEventValid and not C_EventUtils.IsEventValid(eventName) then
+    return false
+  end
+  return pcall(frame.RegisterEvent, frame, eventName)
+end
+
+local function hasModernAH()
+  return type(C_AuctionHouse) == "table"
+    and (type(C_AuctionHouse.ReplicateItems) == "function" or type(C_AuctionHouse.SendSearchQuery) == "function")
+end
 
 local function getRealmKey()
   local realm = (GetRealmName and GetRealmName()) or "Unknown"
@@ -64,7 +85,7 @@ local function queryTSM(itemId)
   return nil
 end
 
---- Safe lookup for aux / auxForever SavedVariables & history API
+--- Safe lookup for auxForever public API & legacy aux SavedVariables
 local auxFactionKeyCache = nil
 local function getAuxFactionKey()
   if auxFactionKeyCache then
@@ -92,6 +113,23 @@ local function parseAuxHistoryValue(raw)
 end
 
 local function queryAux(itemId)
+  -- 0. Official auxForever public API (WoW: Forever 1.60.1+)
+  local auxForever = _G.AuxForeverAPI
+  if type(auxForever) == "table" then
+    if type(auxForever.GetLatestPrice) == "function" then
+      local ok, v = pcall(auxForever.GetLatestPrice, itemId)
+      if ok and type(v) == "number" and v > 0 then
+        return v
+      end
+    end
+    if type(auxForever.GetUsualPrice) == "function" then
+      local ok, v = pcall(auxForever.GetUsualPrice, itemId)
+      if ok and type(v) == "number" and v > 0 then
+        return v
+      end
+    end
+  end
+
   local key = tostring(itemId) .. ":0"
 
   -- 1. Check global aux SavedVariables table (aux-addon / auxForever)
@@ -138,7 +176,9 @@ function PriceSource.DetectExternalAddons()
   if Auctionator and Auctionator.API and Auctionator.API.v1 then
     found[#found + 1] = "Auctionator"
   end
-  if _G.aux or _G.aux_data then
+  if type(_G.AuxForeverAPI) == "table" then
+    found[#found + 1] = "auxForever"
+  elseif _G.aux or _G.aux_data then
     found[#found + 1] = "aux"
   end
   if TSM_API and TSM_API.GetCustomPriceValue then
@@ -200,7 +240,7 @@ function PriceSource.BuildPriceLookup()
   local scanIsFresh = saved and saved.updatedAt and (now - saved.updatedAt) < 86400
 
   local hasAuctionator = Auctionator and Auctionator.API and Auctionator.API.v1 ~= nil
-  local hasAux = (_G.aux ~= nil or _G.aux_data ~= nil)
+  local hasAux = (type(_G.AuxForeverAPI) == "table" or _G.aux ~= nil or _G.aux_data ~= nil)
   local hasTSM = TSM_API and TSM_API.GetCustomPriceValue ~= nil
   local defaultPrices = (ns.DefaultPrices and ns.DefaultPrices.prices) or {}
 
@@ -226,7 +266,7 @@ function PriceSource.BuildPriceLookup()
       curve = savedPrices[itemId]
     end
 
-    -- 2. Live external AH addon bridges (Auctionator -> aux -> TSM)
+    -- 2. Live external AH addon bridges (Auctionator -> auxForever/aux -> TSM)
     if not curve and hasAuctionator then
       local p = queryAuctionator(itemId)
       if p then
@@ -277,6 +317,22 @@ local function notifyUpdate()
   end
 end
 
+local function recordListing(itemId, unitPrice, quantity)
+  if not itemId or not unitPrice or unitPrice <= 0 or not quantity or quantity <= 0 then
+    return false
+  end
+  local list = scanState.listingsByItem[itemId]
+  if not list then
+    list = {}
+    scanState.listingsByItem[itemId] = list
+  end
+  list[#list + 1] = {
+    unitPrice = unitPrice,
+    quantity = quantity,
+  }
+  return true
+end
+
 local function commitScannedListings()
   if not ForeverCraftDB then
     return 0
@@ -310,6 +366,7 @@ end
 local function finishScan(cancelled)
   local updated = commitScannedListings()
   scanState.active = false
+  scanState.api = nil
   scanState.waitingForResult = false
   scanState.queue = nil
   scanState.listingsByItem = {}
@@ -325,6 +382,65 @@ local function finishScan(cancelled)
   notifyUpdate()
 end
 
+-- Modern C_AuctionHouse full replicate collector (WoW: Forever 1.60.1+)
+local function collectReplicateItems()
+  if not C_AuctionHouse or not C_AuctionHouse.GetNumReplicateItems or not C_AuctionHouse.GetReplicateItemInfo then
+    return 0
+  end
+  local num = C_AuctionHouse.GetNumReplicateItems() or 0
+  local Items = ns.Items or {}
+  local recorded = 0
+  for i = 0, num - 1 do
+    local _, _, count, _, _, _, _, _, _, buyoutPrice, _, _, _, _, _, _, itemId = C_AuctionHouse.GetReplicateItemInfo(i)
+    if itemId and Items[itemId] and buyoutPrice and buyoutPrice > 0 and count and count > 0 then
+      if recordListing(itemId, buyoutPrice / count, count) then
+        recorded = recorded + 1
+      end
+    end
+  end
+  return recorded
+end
+
+-- Modern C_AuctionHouse targeted commodity collector
+local function collectCommodityResults(itemId)
+  if not itemId or not C_AuctionHouse or not C_AuctionHouse.GetNumCommoditySearchResults or not C_AuctionHouse.GetCommoditySearchResultInfo then
+    return 0
+  end
+  local num = C_AuctionHouse.GetNumCommoditySearchResults(itemId) or 0
+  local recorded = 0
+  for i = 1, num do
+    local info = C_AuctionHouse.GetCommoditySearchResultInfo(itemId, i)
+    if info and info.unitPrice and info.unitPrice > 0 and info.quantity and info.quantity > 0 then
+      if recordListing(itemId, info.unitPrice, info.quantity) then
+        recorded = recorded + 1
+      end
+    end
+  end
+  return recorded
+end
+
+-- Modern C_AuctionHouse targeted non-commodity item collector
+local function collectItemSearchResults(itemKey)
+  if not itemKey or not itemKey.itemID or not C_AuctionHouse or not C_AuctionHouse.GetNumItemSearchResults or not C_AuctionHouse.GetItemSearchResultInfo then
+    return 0
+  end
+  local itemId = itemKey.itemID
+  local num = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
+  local recorded = 0
+  for i = 1, num do
+    local info = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
+    local qty = (info and info.quantity) or 1
+    local buyout = info and info.buyoutAmount
+    if buyout and buyout > 0 and qty > 0 then
+      if recordListing(itemId, buyout / qty, qty) then
+        recorded = recorded + 1
+      end
+    end
+  end
+  return recorded
+end
+
+-- Legacy Classic Era page collector
 local function collectCurrentAuctionPage(onlyItemId)
   if not GetNumAuctionItems or not GetAuctionItemInfo then
     return 0
@@ -343,16 +459,9 @@ local function collectCurrentAuctionPage(onlyItemId)
     end
     if itemId and buyoutPrice and buyoutPrice > 0 and count and count > 0 then
       if (not onlyItemId and Items[itemId]) or (onlyItemId and itemId == onlyItemId) then
-        local list = scanState.listingsByItem[itemId]
-        if not list then
-          list = {}
-          scanState.listingsByItem[itemId] = list
+        if recordListing(itemId, buyoutPrice / count, count) then
+          recorded = recorded + 1
         end
-        list[#list + 1] = {
-          unitPrice = buyoutPrice / count,
-          quantity = count,
-        }
-        recorded = recorded + 1
       end
     end
   end
@@ -365,9 +474,23 @@ function PriceSource.CancelScan()
   end
 end
 
+local function buildProfessionQueue(professionSlug)
+  local ids = (ns.ScanItemsByProfession and ns.ScanItemsByProfession[professionSlug]) or {}
+  local queue = {}
+  local Items = ns.Items or {}
+  for i = 1, #ids do
+    local id = ids[i]
+    local item = Items[id]
+    if item and item[1] and item[1] ~= "" then
+      queue[#queue + 1] = { id = id, name = item[1] }
+    end
+  end
+  return queue
+end
+
 --- Start a live AH scan.
---- If getAll is off cooldown and forceTargeted is false, runs a fast ~3s full AH scan.
---- Otherwise runs a targeted scan of only the active profession's non-vendor crafting mats.
+--- On WoW: Forever 1.60.1 (C_AuctionHouse): uses ReplicateItems for full scan or SendSearchQuery for targeted mat scan.
+--- On Classic Era: uses legacy QueryAuctionItems getAll / targeted scan.
 function PriceSource.StartScan(professionSlug, forceTargeted)
   if scanState.active then
     PriceSource.CancelScan()
@@ -379,19 +502,64 @@ function PriceSource.StartScan(professionSlug, forceTargeted)
     end
     return
   end
+
+  scanState.listingsByItem = {}
+  scanState.scannedCount = 0
+
+  if hasModernAH() then
+    -- Modern C_AuctionHouse path (WoW: Forever 1.60.1+)
+    if not forceTargeted and C_AuctionHouse.ReplicateItems then
+      scanState.active = true
+      scanState.api = "modern"
+      scanState.mode = "full"
+      scanState.waitingForResult = true
+      scanState.waitStart = GetTime and GetTime() or 0
+      scanState.lastProgressText = "Scanning full AH..."
+      notifyUpdate()
+      local ok = pcall(C_AuctionHouse.ReplicateItems)
+      if ok then
+        return
+      end
+      -- Fall through to targeted search if ReplicateItems threw or is unavailable
+      scanState.active = false
+    end
+
+    if C_AuctionHouse.SendSearchQuery then
+      local queue = buildProfessionQueue(professionSlug)
+      if #queue == 0 then
+        if ns.Print then
+          ns.Print("No scan items found for " .. tostring(professionSlug))
+        end
+        return
+      end
+      scanState.active = true
+      scanState.api = "modern"
+      scanState.mode = "targeted"
+      scanState.queue = queue
+      scanState.index = 0
+      scanState.total = #queue
+      scanState.waitingForResult = false
+      scanState.waitStart = GetTime and GetTime() or 0
+      scanState.lastQueryAt = 0
+      scanState.lastProgressText = string.format("Scanning 0/%d...", #queue)
+      notifyUpdate()
+      PriceSource.StepTargetedScan()
+      return
+    end
+  end
+
+  -- Legacy Classic Era fallback
   if not CanSendAuctionQuery or not QueryAuctionItems then
     if ns.Print then
-      ns.Print("Auction House query API unavailable.")
+      ns.Print("Auction House query API unavailable on this client.")
     end
     return
   end
 
   local canQuery, canQueryAll = CanSendAuctionQuery()
-  scanState.listingsByItem = {}
-  scanState.scannedCount = 0
-
   if canQueryAll and not forceTargeted then
     scanState.active = true
+    scanState.api = "legacy"
     scanState.mode = "full"
     scanState.waitingForResult = true
     scanState.waitStart = GetTime and GetTime() or 0
@@ -401,18 +569,7 @@ function PriceSource.StartScan(professionSlug, forceTargeted)
     return
   end
 
-  -- Targeted profession mat scan (fast, works even while getAll is on 15-min cooldown)
-  local ids = (ns.ScanItemsByProfession and ns.ScanItemsByProfession[professionSlug]) or {}
-  local queue = {}
-  local Items = ns.Items or {}
-  for i = 1, #ids do
-    local id = ids[i]
-    local item = Items[id]
-    if item and item[1] and item[1] ~= "" then
-      queue[#queue + 1] = { id = id, name = item[1] }
-    end
-  end
-
+  local queue = buildProfessionQueue(professionSlug)
   if #queue == 0 then
     if ns.Print then
       ns.Print("No scan items found for " .. tostring(professionSlug))
@@ -421,6 +578,7 @@ function PriceSource.StartScan(professionSlug, forceTargeted)
   end
 
   scanState.active = true
+  scanState.api = "legacy"
   scanState.mode = "targeted"
   scanState.queue = queue
   scanState.index = 0
@@ -443,6 +601,42 @@ function PriceSource.StepTargetedScan()
     finishScan(true)
     return
   end
+
+  local now = GetTime and GetTime() or 0
+
+  if scanState.api == "modern" then
+    if (now - (scanState.lastQueryAt or 0)) < 0.65 then
+      return
+    end
+    if C_AuctionHouse and C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
+      return
+    end
+    scanState.index = scanState.index + 1
+    if scanState.index > scanState.total then
+      finishScan(false)
+      return
+    end
+    local entry = scanState.queue[scanState.index]
+    scanState.waitingForResult = true
+    scanState.waitStart = now
+    scanState.lastQueryAt = now
+    scanState.lastProgressText = string.format("Scanning %d/%d...", scanState.index, scanState.total)
+    notifyUpdate()
+
+    local itemKey = (C_AuctionHouse.MakeItemKey and C_AuctionHouse.MakeItemKey(entry.id))
+      or { itemID = entry.id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+    local sorts = {}
+    if Enum and Enum.AuctionHouseSortOrder then
+      sorts[1] = { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false }
+    end
+    local ok = pcall(C_AuctionHouse.SendSearchQuery, itemKey, sorts, false)
+    if not ok then
+      scanState.waitingForResult = false
+    end
+    return
+  end
+
+  -- Legacy Classic Era step
   if not CanSendAuctionQuery or not CanSendAuctionQuery() then
     return
   end
@@ -455,15 +649,15 @@ function PriceSource.StepTargetedScan()
 
   local entry = scanState.queue[scanState.index]
   scanState.waitingForResult = true
-  scanState.waitStart = GetTime and GetTime() or 0
+  scanState.waitStart = now
   scanState.lastProgressText = string.format("Scanning %d/%d...", scanState.index, scanState.total)
   notifyUpdate()
 
   QueryAuctionItems(entry.name, nil, nil, 0, nil, nil, false, true, nil)
 end
 
---- Search a single item directly in the open Auction House (default UI, Auctionator, or aux).
-function PriceSource.SearchItemInAH(itemName)
+--- Search a single item directly in the open Auction House (Forever C_AuctionHouse or Classic UI).
+function PriceSource.SearchItemInAH(itemName, itemId)
   if not itemName or itemName == "" then
     return false
   end
@@ -472,6 +666,40 @@ function PriceSource.SearchItemInAH(itemName)
       ns.Print("Open an Auctioneer to search for: " .. itemName)
     end
     return false
+  end
+
+  -- Modern WoW: Forever / Retail AuctionHouseFrame
+  if hasModernAH() then
+    if AuctionHouseFrame and AuctionHouseFrame.SearchBar and AuctionHouseFrame.SearchBar.SearchBox then
+      local box = AuctionHouseFrame.SearchBar.SearchBox
+      if box.SetText then
+        pcall(box.SetText, box, itemName)
+      end
+      if AuctionHouseFrame.SearchBar.StartSearch then
+        local ok = pcall(AuctionHouseFrame.SearchBar.StartSearch, AuctionHouseFrame.SearchBar)
+        if ok then
+          return true
+        end
+      end
+    end
+    if C_AuctionHouse.SendBrowseQuery then
+      local ok = pcall(C_AuctionHouse.SendBrowseQuery, {
+        searchString = itemName,
+        sorts = {},
+        filters = {},
+      })
+      if ok then
+        return true
+      end
+    end
+    if itemId and C_AuctionHouse.SendSearchQuery then
+      local itemKey = (C_AuctionHouse.MakeItemKey and C_AuctionHouse.MakeItemKey(itemId))
+        or { itemID = itemId, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+      local ok = pcall(C_AuctionHouse.SendSearchQuery, itemKey, {}, false)
+      if ok then
+        return true
+      end
+    end
   end
 
   -- Default Blizzard Classic Auction Frame
@@ -483,7 +711,7 @@ function PriceSource.SearchItemInAH(itemName)
     end
   end
 
-  -- Fallback direct API query
+  -- Fallback direct legacy API query
   if QueryAuctionItems and CanSendAuctionQuery and CanSendAuctionQuery() then
     QueryAuctionItems(itemName, nil, nil, 0, nil, nil, false, true, nil)
     return true
@@ -492,17 +720,25 @@ function PriceSource.SearchItemInAH(itemName)
   return false
 end
 
---- Hook WoW Auction House events once frame API is available.
+--- Hook WoW Auction House events safely (never registers unknown events on Forever 1.60.1).
 function PriceSource.Init()
   if not CreateFrame then
     return
   end
+  if scanFrame then
+    return
+  end
   scanFrame = CreateFrame("Frame")
-  scanFrame:RegisterEvent("AUCTION_HOUSE_SHOW")
-  scanFrame:RegisterEvent("AUCTION_HOUSE_CLOSED")
-  scanFrame:RegisterEvent("AUCTION_ITEM_LIST_UPDATE")
+  safeRegisterEvent(scanFrame, "AUCTION_HOUSE_SHOW")
+  safeRegisterEvent(scanFrame, "AUCTION_HOUSE_CLOSED")
+  -- Modern C_AuctionHouse events (WoW: Forever 1.60.1+)
+  safeRegisterEvent(scanFrame, "REPLICATE_ITEM_LIST_UPDATE")
+  safeRegisterEvent(scanFrame, "COMMODITY_SEARCH_RESULTS_UPDATED")
+  safeRegisterEvent(scanFrame, "ITEM_SEARCH_RESULTS_UPDATED")
+  -- Legacy Classic Era event (safely skipped when absent on Forever 1.60.1)
+  safeRegisterEvent(scanFrame, "AUCTION_ITEM_LIST_UPDATE")
 
-  scanFrame:SetScript("OnEvent", function(_, event)
+  scanFrame:SetScript("OnEvent", function(_, event, arg1)
     if event == "AUCTION_HOUSE_SHOW" then
       ahOpen = true
       notifyUpdate()
@@ -513,8 +749,32 @@ function PriceSource.Init()
       else
         notifyUpdate()
       end
+    elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
+      if not scanState.active or scanState.api ~= "modern" or scanState.mode ~= "full" then
+        return
+      end
+      collectReplicateItems()
+      finishScan(false)
+    elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
+      if not scanState.active or scanState.api ~= "modern" or scanState.mode ~= "targeted" or not scanState.waitingForResult then
+        return
+      end
+      local entry = scanState.queue and scanState.queue[scanState.index]
+      if entry and (not arg1 or arg1 == entry.id) then
+        collectCommodityResults(arg1 or entry.id)
+        scanState.waitingForResult = false
+      end
+    elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
+      if not scanState.active or scanState.api ~= "modern" or scanState.mode ~= "targeted" or not scanState.waitingForResult then
+        return
+      end
+      local entry = scanState.queue and scanState.queue[scanState.index]
+      if entry and type(arg1) == "table" and arg1.itemID == entry.id then
+        collectItemSearchResults(arg1)
+        scanState.waitingForResult = false
+      end
     elseif event == "AUCTION_ITEM_LIST_UPDATE" then
-      if not scanState.active or not scanState.waitingForResult then
+      if not scanState.active or scanState.api ~= "legacy" or not scanState.waitingForResult then
         return
       end
       if scanState.mode == "full" then
@@ -526,7 +786,6 @@ function PriceSource.Init()
           collectCurrentAuctionPage(entry.id)
         end
         scanState.waitingForResult = false
-        -- Next query fires cleanly in OnUpdate when CanSendAuctionQuery() is ready
       end
     end
   end)
@@ -555,7 +814,11 @@ function PriceSource.Init()
     elseif scanState.mode == "full" then
       -- Safety timeout for full scan (some servers take up to 15s)
       if (now - scanState.waitStart) > 25.0 then
-        collectCurrentAuctionPage(nil)
+        if scanState.api == "modern" then
+          collectReplicateItems()
+        else
+          collectCurrentAuctionPage(nil)
+        end
         finishScan(false)
       end
     end

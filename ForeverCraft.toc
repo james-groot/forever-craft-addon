@@ -1,11 +1,13 @@
-## Interface: 16001, 11507, 11506
+## Interface: 16001, 11508, 11507, 11506
 ## Title: |cfff2c95cForever Craft|r
-## Notes: Live profession leveling optimizer for WoW: Forever — 3-pass solver, AH scanner & aux/Auctionator/TSM price bridge, auto skill & bag sync.
+## Notes: Live profession leveling optimizer for WoW: Forever - 3-pass solver, AH scanner & auxForever/Auctionator/TSM price bridge, auto skill & bag sync.
 ## Author: Forever Craft
-## Version: 1.0.0
+## Version: 1.0.1
+## Category: Professions
+## IconTexture: Interface\Icons\INV_Misc_Book_09
 ## SavedVariables: ForeverCraftDB
 ## SavedVariablesPerCharacter: ForeverCraftCharDB
-## OptionalDeps: aux-addon, auxForever, Auctionator, TradeSkillMaster
+## OptionalDeps: auxForever, aux-addon, Auctionator, TradeSkillMaster
 
 Data_Meta.lua
 Data_Items.lua

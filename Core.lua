@@ -24,6 +24,17 @@ function ns.Print(msg)
   end
 end
 
+function ns.SafeRegisterEvent(frame, eventName)
+  if not frame or not frame.RegisterEvent or not eventName then
+    return false
+  end
+  if C_EventUtils and C_EventUtils.IsEventValid and not C_EventUtils.IsEventValid(eventName) then
+    return false
+  end
+  local ok = pcall(frame.RegisterEvent, frame, eventName)
+  return ok
+end
+
 local function initSavedVariables()
   if type(ForeverCraftDB) ~= "table" then
     ForeverCraftDB = {}
@@ -165,7 +176,13 @@ local function registerSlashCommands()
         ForeverCraftDB.framePos = nil
         ForeverCraftDB.minimapAngle = 220
       end
-      ns.Print("Window & minimap position reset (reload UI to apply).")
+      if ns.MinimapButton and ns.MinimapButton.UpdatePosition then
+        ns.MinimapButton.UpdatePosition(220)
+      end
+      if ns.UI and ns.UI.ResetPosition then
+        ns.UI.ResetPosition()
+      end
+      ns.Print("Window & minimap button position reset.")
     elseif cmd == "help" then
       ns.Print("Commands: /fc (toggle), /fc scan (live AH scan), /fc scanprof (targeted mat scan), /fc sync, /fc export, /fc reset")
     else
@@ -174,25 +191,36 @@ local function registerSlashCommands()
   end
 end
 
+local function safeInit(label, fn)
+  if type(fn) ~= "function" then
+    return
+  end
+  local ok, err = pcall(fn)
+  if not ok then
+    ns.Print("|cffff6b6b" .. label .. " init warning:|r " .. tostring(err))
+  end
+end
+
 if CreateFrame then
   local boot = CreateFrame("Frame")
-  boot:RegisterEvent("ADDON_LOADED")
+  ns.SafeRegisterEvent(boot, "ADDON_LOADED")
   boot:SetScript("OnEvent", function(self, _, loadedName)
     if loadedName ~= addonName then
       return
     end
     self:UnregisterEvent("ADDON_LOADED")
     initSavedVariables()
+    -- Register slash commands & minimap button first so /fc is always reachable
+    registerSlashCommands()
+    if ns.MinimapButton then
+      safeInit("MinimapButton", ns.MinimapButton.Init)
+    end
     if ns.PriceSource then
-      ns.PriceSource.Init()
+      safeInit("PriceSource", ns.PriceSource.Init)
     end
     if ns.PlayerSync then
-      ns.PlayerSync.Init()
+      safeInit("PlayerSync", ns.PlayerSync.Init)
     end
-    if ns.MinimapButton then
-      ns.MinimapButton.Init()
-    end
-    registerSlashCommands()
-    ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.0.0") .. " — click the |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")
+    ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.0.1") .. " - click the |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")
   end)
 end

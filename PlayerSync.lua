@@ -1,4 +1,5 @@
 -- PlayerSync.lua — Live character profession, skill, faction, bag+bank, and TradeSkill integration
+-- Supports both WoW: Forever 1.60.1 (GetProfessions / C_TradeSkillUI / C_Container) and Classic Era APIs.
 local _, ns = ...
 
 local PlayerSync = {}
@@ -11,25 +12,58 @@ local syncFrame = nil
 local pendingBagRefresh = false
 local bagRefreshTimer = 0
 
--- Compat shims between Classic Era 1.15+/Forever 1.60 (C_Container) and legacy Classic globals
+local function safeRegisterEvent(frame, eventName)
+  if ns.SafeRegisterEvent then
+    return ns.SafeRegisterEvent(frame, eventName)
+  end
+  if not frame or not frame.RegisterEvent or not eventName then
+    return false
+  end
+  if C_EventUtils and C_EventUtils.IsEventValid and not C_EventUtils.IsEventValid(eventName) then
+    return false
+  end
+  return pcall(frame.RegisterEvent, frame, eventName)
+end
+
+local function findProfession(name, skillLineId)
+  if skillLineId and ns.PROFESSIONS then
+    for i = 1, #ns.PROFESSIONS do
+      local p = ns.PROFESSIONS[i]
+      if p.id == skillLineId then
+        return p
+      end
+    end
+  end
+  if name and ns.PROFESSION_BY_NAME then
+    return ns.PROFESSION_BY_NAME[name]
+  end
+  return nil
+end
+
+-- Compat shims between Forever 1.60 / Classic Era 1.15+ (C_Container) and legacy Classic globals
 local function getNumSlots(bag)
   if C_Container and C_Container.GetContainerNumSlots then
-    return C_Container.GetContainerNumSlots(bag) or 0
+    local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
+    return (ok and type(n) == "number") and n or 0
   elseif GetContainerNumSlots then
-    return GetContainerNumSlots(bag) or 0
+    local ok, n = pcall(GetContainerNumSlots, bag)
+    return (ok and type(n) == "number") and n or 0
   end
   return 0
 end
 
 local function getSlotItem(bag, slot)
   if C_Container and C_Container.GetContainerItemInfo then
-    local info = C_Container.GetContainerItemInfo(bag, slot)
-    if info and info.itemID then
+    local ok, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
+    if ok and type(info) == "table" and info.itemID then
       return info.itemID, info.stackCount or 1
     end
     return nil, 0
   elseif GetContainerItemInfo then
-    local _, count, _, _, _, _, link, _, _, itemId = GetContainerItemInfo(bag, slot)
+    local ok, _, count, _, _, _, _, link, _, _, itemId = pcall(GetContainerItemInfo, bag, slot)
+    if not ok then
+      return nil, 0
+    end
     if not itemId and link then
       itemId = tonumber(link:match("item:(%d+)"))
     end
@@ -53,27 +87,64 @@ end
 function PlayerSync.RefreshSkills()
   local updated = {}
 
-  if GetNumSkillLines and GetSkillLineInfo then
-    local num = GetNumSkillLines() or 0
-    for i = 1, num do
-      local name, isHeader, _, skillRank, _, _, skillMaxRank = GetSkillLineInfo(i)
-      if name and not isHeader and ns.PROFESSION_BY_NAME then
-        local prof = ns.PROFESSION_BY_NAME[name]
-        if prof then
-          updated[prof.slug] = {
-            skill = skillRank or 1,
-            maxSkill = skillMaxRank or 75,
-          }
+  -- 1. Modern WoW: Forever 1.60.1+ / Retail API: GetProfessions() + GetProfessionInfo()
+  if GetProfessions and GetProfessionInfo then
+    local ok, p1, p2, arch, fish, cook, firstAid = pcall(GetProfessions)
+    if ok then
+      local indices = { p1, p2, arch, fish, cook, firstAid }
+      for i = 1, 6 do
+        local idx = indices[i]
+        if idx then
+          local okInfo, name, _, skillLevel, maxSkillLevel, _, _, skillLine = pcall(GetProfessionInfo, idx)
+          if okInfo then
+            local prof = findProfession(name, skillLine)
+            if prof then
+              updated[prof.slug] = {
+                skill = skillLevel or 1,
+                maxSkill = maxSkillLevel or 75,
+              }
+            end
+          end
         end
       end
     end
   end
 
-  -- Also check active open TradeSkill window (instant update during crafting!)
-  if GetTradeSkillLine then
-    local tsName, tsRank, tsMax = GetTradeSkillLine()
-    if tsName and tsName ~= "UNKNOWN" and ns.PROFESSION_BY_NAME then
-      local prof = ns.PROFESSION_BY_NAME[tsName]
+  -- 2. Legacy Classic Era fallback: GetNumSkillLines() + GetSkillLineInfo()
+  if GetNumSkillLines and GetSkillLineInfo then
+    local okNum, num = pcall(GetNumSkillLines)
+    if okNum and type(num) == "number" then
+      for i = 1, num do
+        local okLine, name, isHeader, _, skillRank, _, _, skillMaxRank = pcall(GetSkillLineInfo, i)
+        if okLine and name and not isHeader then
+          local prof = findProfession(name, nil)
+          if prof and not updated[prof.slug] then
+            updated[prof.slug] = {
+              skill = skillRank or 1,
+              maxSkill = skillMaxRank or 75,
+            }
+          end
+        end
+      end
+    end
+  end
+
+  -- 3. Active open TradeSkill / Professions window (instant update during crafting!)
+  if C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
+    local okBase, info = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
+    if okBase and type(info) == "table" then
+      local prof = findProfession(info.professionName, info.professionID)
+      if prof and info.skillLevel and info.skillLevel > 0 then
+        updated[prof.slug] = {
+          skill = info.skillLevel,
+          maxSkill = info.maxSkillLevel or 300,
+        }
+      end
+    end
+  elseif GetTradeSkillLine then
+    local okTs, tsName, tsRank, tsMax = pcall(GetTradeSkillLine)
+    if okTs and tsName and tsName ~= "UNKNOWN" then
+      local prof = findProfession(tsName, nil)
       if prof and tsRank then
         updated[prof.slug] = {
           skill = tsRank,
@@ -164,9 +235,43 @@ function PlayerSync.GetOwnedCounts()
   return mergedOwned
 end
 
---- Select a recipe in the open Blizzard TradeSkill window so the player can click Craft immediately.
-function PlayerSync.SelectTradeSkillByName(recipeName)
-  if not recipeName or not GetNumTradeSkills or not GetTradeSkillInfo or not SelectTradeSkill then
+--- Select a recipe in the open Blizzard Professions / TradeSkill window so the player can click Craft immediately.
+function PlayerSync.SelectTradeSkillByName(recipeName, recipeId)
+  if not recipeName then
+    return false
+  end
+
+  -- 1. Modern WoW: Forever 1.60.1+ / Retail C_TradeSkillUI
+  if C_TradeSkillUI and C_TradeSkillUI.OpenRecipe then
+    if recipeId then
+      local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, recipeId)
+      if okInfo and type(info) == "table" and info.learned then
+        local okOpen = pcall(C_TradeSkillUI.OpenRecipe, recipeId)
+        if okOpen then
+          return true
+        end
+      end
+    end
+    if C_TradeSkillUI.GetAllRecipeIDs and C_TradeSkillUI.GetRecipeInfo then
+      local okIds, ids = pcall(C_TradeSkillUI.GetAllRecipeIDs)
+      if okIds and type(ids) == "table" then
+        local target = recipeName:lower()
+        for i = 1, #ids do
+          local id = ids[i]
+          local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, id)
+          if okInfo and type(info) == "table" and info.name and info.name:lower() == target then
+            local okOpen = pcall(C_TradeSkillUI.OpenRecipe, id)
+            if okOpen then
+              return true
+            end
+          end
+        end
+      end
+    end
+  end
+
+  -- 2. Legacy Classic Era TradeSkillFrame fallback
+  if not GetNumTradeSkills or not GetTradeSkillInfo or not SelectTradeSkill then
     return false
   end
   local num = GetNumTradeSkills() or 0
@@ -194,14 +299,20 @@ function PlayerSync.Init()
   if not CreateFrame then
     return
   end
+  if syncFrame then
+    return
+  end
   syncFrame = CreateFrame("Frame")
-  syncFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-  syncFrame:RegisterEvent("SKILL_LINES_CHANGED")
-  syncFrame:RegisterEvent("TRADE_SKILL_SHOW")
-  syncFrame:RegisterEvent("TRADE_SKILL_UPDATE")
-  syncFrame:RegisterEvent("BAG_UPDATE")
-  syncFrame:RegisterEvent("BANKFRAME_OPENED")
-  syncFrame:RegisterEvent("PLAYERBANKSLOTS_CHANGED")
+  safeRegisterEvent(syncFrame, "PLAYER_ENTERING_WORLD")
+  safeRegisterEvent(syncFrame, "SKILL_LINES_CHANGED")
+  safeRegisterEvent(syncFrame, "TRADE_SKILL_SHOW")
+  safeRegisterEvent(syncFrame, "TRADE_SKILL_UPDATE")
+  safeRegisterEvent(syncFrame, "TRADE_SKILL_DATA_SOURCE_CHANGED")
+  safeRegisterEvent(syncFrame, "TRADE_SKILL_LIST_UPDATE")
+  safeRegisterEvent(syncFrame, "BAG_UPDATE")
+  safeRegisterEvent(syncFrame, "BAG_UPDATE_DELAYED")
+  safeRegisterEvent(syncFrame, "BANKFRAME_OPENED")
+  safeRegisterEvent(syncFrame, "PLAYERBANKSLOTS_CHANGED")
 
   syncFrame:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_ENTERING_WORLD" then
@@ -210,12 +321,18 @@ function PlayerSync.Init()
       if ns.OnPlayerSynced then
         ns.OnPlayerSynced("init")
       end
-    elseif event == "SKILL_LINES_CHANGED" or event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_UPDATE" then
+    elseif
+      event == "SKILL_LINES_CHANGED"
+      or event == "TRADE_SKILL_SHOW"
+      or event == "TRADE_SKILL_UPDATE"
+      or event == "TRADE_SKILL_DATA_SOURCE_CHANGED"
+      or event == "TRADE_SKILL_LIST_UPDATE"
+    then
       PlayerSync.RefreshSkills()
       if ns.OnPlayerSynced then
         ns.OnPlayerSynced("skill")
       end
-    elseif event == "BAG_UPDATE" then
+    elseif event == "BAG_UPDATE" or event == "BAG_UPDATE_DELAYED" then
       pendingBagRefresh = true
       bagRefreshTimer = 0.25
     elseif event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" then

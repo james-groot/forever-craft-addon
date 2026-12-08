@@ -1027,7 +1027,7 @@ local function getOrCreateRouteRow(idx)
 
   row:SetScript("OnClick", function(self)
     if self._step and ns.PlayerSync then
-      local ok = ns.PlayerSync.SelectTradeSkillByName(self._step.recipeName)
+      local ok = ns.PlayerSync.SelectTradeSkillByName(self._step.recipeName, self._step.recipeId)
       if not ok and ns.Print then
         ns.Print("Open your profession window first to select: " .. self._step.recipeName)
       end
@@ -1099,7 +1099,7 @@ local function getOrCreateShopRow(idx)
 
   row:SetScript("OnClick", function(self)
     if self._item and self._item.source == "ah" and ns.PriceSource then
-      ns.PriceSource.SearchItemInAH(self._item.name)
+      ns.PriceSource.SearchItemInAH(self._item.name, self._item.itemId)
     end
   end)
 
@@ -1519,4 +1519,11 @@ end
 
 function UI.IsShown()
   return mainFrame and mainFrame:IsShown() or false
+end
+
+function UI.ResetPosition()
+  if mainFrame and UIParent then
+    mainFrame:ClearAllPoints()
+    mainFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
+  end
 end

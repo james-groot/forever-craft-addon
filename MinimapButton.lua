@@ -5,31 +5,45 @@ local MinimapButton = {}
 ns.MinimapButton = MinimapButton
 
 local button = nil
-local RADIUS = 80
+
+local function getRadius()
+  if Minimap and Minimap.GetWidth then
+    local w = Minimap:GetWidth()
+    if type(w) == "number" and w > 40 then
+      return (w / 2) + 8
+    end
+  end
+  return 80
+end
 
 local function updatePosition(angleDeg)
   if not button then
     return
   end
+  local radius = getRadius()
   local rad = math.rad(angleDeg or 220)
-  local x = math.cos(rad) * RADIUS
-  local y = math.sin(rad) * RADIUS
+  local x = math.cos(rad) * radius
+  local y = math.sin(rad) * radius
   button:ClearAllPoints()
   button:SetPoint("CENTER", Minimap, "CENTER", x, y)
 end
 
+MinimapButton.UpdatePosition = updatePosition
+
 function MinimapButton.Init()
-  if not CreateFrame or not Minimap then
+  if not CreateFrame or not Minimap or button then
     return
   end
 
   button = CreateFrame("Button", "ForeverCraftMinimapButton", Minimap)
   button:SetSize(32, 32)
   button:SetFrameStrata("MEDIUM")
-  button:SetFrameLevel(8)
+  local baseLevel = (Minimap.GetFrameLevel and Minimap:GetFrameLevel()) or 3
+  button:SetFrameLevel(math.max(8, baseLevel + 5))
   button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   button:RegisterForDrag("LeftButton")
   button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+  button:Show()
 
   -- Dark circular backdrop matching Forever Craft's obsidian palette
   local bg = button:CreateTexture(nil, "BACKGROUND")

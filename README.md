@@ -18,11 +18,12 @@ Live profession leveling optimizer addon for **World of Warcraft: Forever** (Cla
 
 ## Installation
 1. Download `ForeverCraft.zip` from the latest Release (or the Forever Craft website).
-2. Extract the `ForeverCraft` folder into your WoW: Forever AddOns directory:
+2. Extract it into your WoW: Forever AddOns directory so `ForeverCraft.toc` sits directly inside a `ForeverCraft` folder (not double-nested, and inside `_forever_`, not `_classic_era_` or `_retail_`):
    ```text
    <World of Warcraft>/_forever_/Interface/AddOns/ForeverCraft/ForeverCraft.toc
    ```
-3. Restart WoW or type `/reload`, then click the golden **FC** minimap button or type `/fc`.
+3. **Fully quit and relaunch WoW: Forever** (`/reload` alone does not discover newly added addon folders).
+4. Verify **Forever Craft** is checked in the Character Select **AddOns** list, log in, and click the golden **FC** minimap button or type `/fc`.
 
 ## Slash Commands
 | Command | Action |

@@ -5,8 +5,8 @@ local addonName, ns = ...
 local DEFAULT_OPTIONS = {
   profession = "tailoring",
   fromSkill = 1,
-  toSkill = 230,
-  workingOvertimeRank = 5,
+  toSkill = 300,
+  workingOvertimeRank = 0,
   vendorDiscountPct = 0,
   trainerOnly = true,
   greenTolerance = "full",
@@ -498,6 +498,6 @@ if CreateFrame then
     if ns.CraftCompanion then
       safeInit("CraftCompanion", ns.CraftCompanion.Init)
     end
-    ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.2.0") .. " - click |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")
+    ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.3.0") .. " - click |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")
   end)
 end

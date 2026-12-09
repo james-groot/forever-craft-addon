@@ -1,8 +1,8 @@
 ## Interface: 16001, 11508, 11507, 11506
 ## Title: |cfff2c95cForever Craft|r
-## Notes: Live profession leveling optimizer for WoW: Forever - 3-pass solver, AH click-buy drawer, trainer waypoints, mini-HUD, and step stop-alerts.
+## Notes: Live profession leveling guide for WoW: Forever - cheapest routes, AH Buy List, 1-click vendor mats, trainer map pins, mini-HUD, and step alerts.
 ## Author: Forever Craft
-## Version: 1.2.0
+## Version: 1.3.0
 ## Category: Professions
 ## IconTexture: Interface\Icons\INV_Misc_Book_09
 ## SavedVariables: ForeverCraftDB

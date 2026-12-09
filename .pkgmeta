@@ -4,5 +4,5 @@ ignore:
   - .github
   - .gitignore
   - .pkgmeta
+  - .worktrees
   - README.md
-  - LICENSE

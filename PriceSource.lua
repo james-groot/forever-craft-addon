@@ -228,8 +228,7 @@ function PriceSource.GetStatusSummary()
     return string.format("AH scan (%s)", age or "saved"), "stale"
   end
 
-  local snapDate = (ns.DefaultPrices and ns.DefaultPrices.updatedAt or ""):sub(1, 10)
-  return "Snapshot (" .. (snapDate ~= "" and snapDate or "bundled") .. ")", "snapshot"
+  return "Sample prices - Scan AH", "snapshot"
 end
 
 --- Returns (lookupFn, sourceKind) for Solver.OptimizeRoute.

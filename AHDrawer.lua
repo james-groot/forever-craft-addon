@@ -46,6 +46,7 @@ local isMerchantVisible = false
 local merchantMatches = {}
 local merchantTotalCopper = 0
 local merchantBuyLocked = false
+local merchantDismissed = false
 local nonCommodityItems = {}
 local pendingAutoSearchItemId = nil
 
@@ -467,7 +468,7 @@ local function ensureDrawer()
   scanBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
   drawer.scanBtn = scanBtn
 
-  local atrBtn = makeBtn(hdr, 34, 20, "Atr", pushToAuctionator, "Send remaining items to Auctionator Shopping tab")
+  local atrBtn = makeBtn(hdr, 52, 20, "Atr List", pushToAuctionator, "Send remaining items to Auctionator Shopping tab")
   atrBtn:SetPoint("RIGHT", scanBtn, "LEFT", -4, 0)
   atrBtn:Hide()
   drawer.atrBtn = atrBtn
@@ -475,21 +476,63 @@ local function ensureDrawer()
   -- Summary strip
   local sub = drawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   applyCompactFont(sub, 10)
-  sub:SetPoint("TOPLEFT", 10, -37)
-  sub:SetPoint("TOPRIGHT", -10, -37)
+  sub:SetPoint("TOPLEFT", 10, -35)
+  sub:SetPoint("TOPRIGHT", -10, -35)
   sub:SetJustifyH("LEFT")
   sub:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
   drawer.sub = sub
 
-  -- Primary Click-Buy button
-  local actionBtn = makeBtn(drawer, DRAWER_W - 16, 28, "Quote Next", handlePrimaryBuyClick, "Click once to quote live AH price, click again to buy exact quantity")
-  actionBtn:SetPoint("TOPLEFT", 8, -54)
+  -- Selected item header (so Buy button never truncates item names mid-word)
+  local selItemTxt = drawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  applyCompactFont(selItemTxt, 10.5)
+  selItemTxt:SetPoint("TOPLEFT", 10, -50)
+  selItemTxt:SetPoint("TOPRIGHT", -10, -50)
+  selItemTxt:SetJustifyH("LEFT")
+  selItemTxt:SetWordWrap(false)
+  selItemTxt:SetTextColor(C.textMain[1], C.textMain[2], C.textMain[3])
+  drawer.selItemTxt = selItemTxt
+
+  -- Primary Click-Buy button (+ conditional Skip button on price spikes)
+  local actionBtn = makeBtn(drawer, DRAWER_W - 16, 26, "1. Check Price", handlePrimaryBuyClick, "WoW requires 2 clicks per item: Check Price, then Confirm Buy")
+  actionBtn:SetPoint("TOPLEFT", 8, -66)
   drawer.actionBtn = actionBtn
+
+  local skipBtn = makeBtn(drawer, 64, 26, "Skip", function()
+    local rem = getRemainingAHItems(ns.lastResult)
+    local curId = buyState.selectedItemId
+    resetQuote("Skipped high-priced listing.", true)
+    local nextItem = nil
+    for i = 1, #rem do
+      if rem[i].itemId == curId and rem[i + 1] then
+        nextItem = rem[i + 1]
+        break
+      end
+    end
+    if not nextItem then
+      for i = 1, #rem do
+        if rem[i].itemId ~= curId then
+          nextItem = rem[i]
+          break
+        end
+      end
+    end
+    if nextItem then
+      buyState.selectedItemId = nextItem.itemId
+      if isCommodityCandidate(nextItem) and supportsCommodityBuy() then
+        requestCommoditySearch(nextItem.itemId)
+      end
+    end
+    AHDrawer.Refresh(ns.lastResult)
+  end, "Skip this overpriced item and move to the next one")
+  skipBtn:SetPoint("TOPRIGHT", -8, -66)
+  skipBtn:SetStyle(C.bgPanel, C.borderHi, C.textSub)
+  skipBtn:Hide()
+  drawer.skipBtn = skipBtn
 
   local statusTxt = drawer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   applyCompactFont(statusTxt, 10)
-  statusTxt:SetPoint("TOPLEFT", 10, -86)
-  statusTxt:SetPoint("TOPRIGHT", -10, -86)
+  statusTxt:SetPoint("TOPLEFT", 10, -96)
+  statusTxt:SetPoint("TOPRIGHT", -10, -96)
   statusTxt:SetJustifyH("LEFT")
   statusTxt:SetWordWrap(false)
   statusTxt:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
@@ -497,7 +540,7 @@ local function ensureDrawer()
 
   -- Scrollable shopping list
   local scroll = CreateFrame("ScrollFrame", "ForeverCraftAHDrawerScroll", drawer, "UIPanelScrollFrameTemplate")
-  scroll:SetPoint("TOPLEFT", 4, -104)
+  scroll:SetPoint("TOPLEFT", 4, -112)
   scroll:SetPoint("BOTTOMRIGHT", -24, 28)
 
   local child = CreateFrame("Frame", nil, scroll)
@@ -516,12 +559,12 @@ local function ensureDrawer()
   local footTxt = foot:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   applyCompactFont(footTxt, 10)
   footTxt:SetPoint("LEFT", 8, 0)
-  footTxt:SetPoint("RIGHT", -56, 0)
+  footTxt:SetPoint("RIGHT", -66, 0)
   footTxt:SetJustifyH("LEFT")
   footTxt:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
   drawer.footTxt = footTxt
 
-  local clearMailBtn = makeBtn(foot, 48, 18, "Clr Mail", function()
+  local clearMailBtn = makeBtn(foot, 58, 18, "Clear Mail", function()
     ns.ClearInMailCounts()
   end, "Reset session in-mail tracking counts")
   clearMailBtn:SetPoint("RIGHT", -4, 0)
@@ -530,14 +573,22 @@ local function ensureDrawer()
   -- Collapsed reopen tab
   toggleTab = makeBtn(UIParent, 54, 24, "|cfff2c95cFC|r Buy", function()
     drawerCollapsed = false
+    if ForeverCraftCharDB then
+      ForeverCraftCharDB.hasOpenedMain = true
+    end
     toggleTab:Hide()
     if not ns.lastResult then
       ns.RecomputeAndRender()
     end
     anchorDrawerToAH()
     drawer:Show()
+    local rem = getRemainingAHItems(ns.lastResult)
+    local first = findSelectedItem(rem)
+    if first and isCommodityCandidate(first) and supportsCommodityBuy() then
+      requestCommoditySearch(first.itemId)
+    end
     AHDrawer.Refresh(ns.lastResult)
-  end, "Open Forever Craft AH Buy Drawer")
+  end, "Open Forever Craft AH Buy List")
   toggleTab:SetFrameStrata("HIGH")
   toggleTab:SetFrameLevel(20)
   toggleTab:SetStyle(C.bgPanel, C.borderAu, C.gold)
@@ -604,7 +655,7 @@ local function getOrCreateDrawerRow(idx)
       GameTooltip:AddLine(" ")
       GameTooltip:AddLine(string.format("Need: %d  |  Bags/Bank: %d  |  In Mail: %d", e.needed, e.owned, e.inMail), 0.8, 0.85, 0.9)
       GameTooltip:AddLine("Left-click: select to buy / search in AH", 0.95, 0.79, 0.36)
-      GameTooltip:AddLine("Right-click: toggle manual sign-off", 0.55, 0.6, 0.7)
+      GameTooltip:AddLine("Right-click: mark item as bought", 0.55, 0.6, 0.7)
       GameTooltip:Show()
     end
   end)
@@ -677,24 +728,33 @@ function AHDrawer.Refresh(result)
     drawer.sub:SetText(string.format("%d item%s left  ·  ~%s", #remaining, (#remaining == 1 and "" or "s"), FormatPlain(totalRemCost)))
   end
 
-  -- Update primary Click-Buy button
+  -- Update selected item line + primary Click-Buy button
   local target = findSelectedItem(remaining)
   local activeBuyQty = target and target.remaining or 0
   if target and buyState.searchedItemId == target.itemId and buyState.liveAvailable > 0 and buyState.liveAvailable < activeBuyQty then
     activeBuyQty = buyState.liveAvailable
   end
 
+  if drawer.selItemTxt then
+    if target then
+      drawer.selItemTxt:SetText(string.format("|cfff2c95c%dx|r %s", activeBuyQty, target.name))
+    else
+      drawer.selItemTxt:SetText("|cff34d399Nothing left to buy on AH|r")
+    end
+  end
+
+  local showSkip = false
   if not target then
     drawer.actionBtn.label:SetText("All Done!")
     drawer.actionBtn:SetStyle(C.bgEmerald, C.borderEm, C.emerald)
   elseif not isCommodityCandidate(target) or not supportsCommodityBuy() then
-    drawer.actionBtn.label:SetText("Search: " .. target.name)
+    drawer.actionBtn.label:SetText("Search in AH")
     drawer.actionBtn:SetStyle(C.bgActive, C.borderHi, C.textMain)
   elseif buyState.status == "searching" and buyState.searchedItemId == nil then
-    drawer.actionBtn.label:SetText("Loading " .. target.name:sub(1, 18) .. "...")
+    drawer.actionBtn.label:SetText("Checking AH...")
     drawer.actionBtn:SetStyle(C.bgActive, C.borderHi, C.textSub)
   elseif buyState.status == "quoting" and buyState.pendingItemId == target.itemId then
-    drawer.actionBtn.label:SetText("Quoting " .. activeBuyQty .. "x...")
+    drawer.actionBtn.label:SetText("Checking price for " .. activeBuyQty .. "x...")
     drawer.actionBtn:SetStyle(C.bgActive, C.borderHi, C.textSub)
   elseif buyState.status == "confirming" and buyState.pendingItemId == target.itemId then
     drawer.actionBtn.label:SetText("Buying...")
@@ -704,28 +764,39 @@ function AHDrawer.Refresh(result)
     local isSpike = (target.unitPrice > 0 and buyState.quotedUnitPrice > target.unitPrice * 1.25)
     if isSpike then
       local pct = math.floor(((buyState.quotedUnitPrice - target.unitPrice) / target.unitPrice) * 100 + 0.5)
-      drawer.actionBtn.label:SetText(string.format("! Spike %s (+%d%%) - Buy?", totalStr, pct))
+      drawer.actionBtn.label:SetText(string.format("Buy (+%d%%: %s)", pct, totalStr))
       drawer.actionBtn:SetStyle(C.bgWarn, C.borderAu, C.gold)
+      showSkip = true
     else
-      drawer.actionBtn.label:SetText(string.format("Buy %dx %s (%s)", activeBuyQty, target.name:sub(1, 13), totalStr))
+      drawer.actionBtn.label:SetText(string.format("2. Confirm Buy (%s)", totalStr))
       drawer.actionBtn:SetStyle(C.bgEmerald, C.borderEm, C.emerald)
     end
   elseif buyState.searchedItemId == target.itemId and buyState.liveAvailable <= 0 then
-    drawer.actionBtn.label:SetText("0 Listed — Refresh")
+    drawer.actionBtn.label:SetText("0 Listed - Refresh")
     drawer.actionBtn:SetStyle(C.bgInset, C.border, C.textMute)
   elseif buyState.searchedItemId == target.itemId then
     local liveTag = (buyState.liveEstTotal > 0) and (" (~" .. FormatPlain(buyState.liveEstTotal) .. ")") or ""
-    drawer.actionBtn.label:SetText(string.format("Quote %dx %s%s", activeBuyQty, target.name:sub(1, 13), liveTag))
+    drawer.actionBtn.label:SetText("1. Check Price" .. liveTag)
     drawer.actionBtn:SetStyle(C.bgGold, C.borderAu, C.gold)
   else
-    drawer.actionBtn.label:SetText(string.format("Load %dx %s", target.remaining, target.name:sub(1, 16)))
+    drawer.actionBtn.label:SetText("1. Check Price")
     drawer.actionBtn:SetStyle(C.bgGold, C.borderAu, C.gold)
+  end
+
+  if drawer.skipBtn then
+    if showSkip then
+      drawer.actionBtn:SetWidth(DRAWER_W - 86)
+      drawer.skipBtn:Show()
+    else
+      drawer.actionBtn:SetWidth(DRAWER_W - 16)
+      drawer.skipBtn:Hide()
+    end
   end
 
   if buyState.statusMsg ~= "" then
     drawer.statusTxt:SetText(buyState.statusMsg)
   elseif target and supportsCommodityBuy() and not target.isPattern then
-    drawer.statusTxt:SetText("Click Quote -> Click Buy (1-click per item)")
+    drawer.statusTxt:SetText("2 clicks per item: Check Price -> Confirm Buy")
   else
     drawer.statusTxt:SetText("Click an item to search in AH")
   end
@@ -755,7 +826,7 @@ function AHDrawer.Refresh(result)
 
       if e.isDone then
         stylePanel(row.chk, C.bgEmerald, C.borderEm)
-        row.chk.label:SetText("|cff34d399v|r")
+        row.chk.label:SetText("|cff34d399*|r")
         local mailTag = e.inMail > 0 and " |cff7dd3fc(mail)|r" or ""
         row.nameTxt:SetText(string.format("|cff7c8496%dx %s|r%s", e.needed, e.name, mailTag))
         row.priceTxt:SetText("|cff34d399OK|r")
@@ -785,7 +856,7 @@ function AHDrawer.Refresh(result)
     drawer.footTxt:SetText(string.format("|cff7dd3fc%d item%s in mail|r", inMailTotal, inMailTotal == 1 and "" or "s"))
     drawer.clearMailBtn:Show()
   else
-    drawer.footTxt:SetText("Right-click row to sign off")
+    drawer.footTxt:SetText("Right-click item to mark bought")
     drawer.clearMailBtn:Hide()
   end
 end
@@ -916,20 +987,43 @@ local function ensureMerchantBar()
   merchantBar:SetSize(336, 30)
   merchantBar:SetFrameStrata("HIGH")
   merchantBar:SetFrameLevel(20)
+  merchantBar:EnableMouse(true)
   stylePanel(merchantBar, C.bgCanvas, C.borderAu)
 
   local lbl = merchantBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   applyCompactFont(lbl, 10.5)
   lbl:SetPoint("LEFT", 8, 0)
-  lbl:SetPoint("RIGHT", -96, 0)
+  lbl:SetPoint("RIGHT", -118, 0)
   lbl:SetJustifyH("LEFT")
   lbl:SetWordWrap(false)
   merchantBar.label = lbl
 
+  local closeBtn = makeBtn(merchantBar, 18, 18, "X", function()
+    merchantDismissed = true
+    merchantBar:Hide()
+  end, "Dismiss vendor buy bar for this visit")
+  closeBtn:SetPoint("RIGHT", -4, 0)
+  merchantBar.closeBtn = closeBtn
+
   local buyBtn = makeBtn(merchantBar, 88, 22, "Buy Missing", executeMerchantBuy, "Buy exact remaining Forever Craft supplies from this vendor")
-  buyBtn:SetPoint("RIGHT", -4, 0)
+  buyBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
   buyBtn:SetStyle(C.bgGold, C.borderAu, C.gold)
   merchantBar.buyBtn = buyBtn
+
+  merchantBar:SetScript("OnEnter", function(self)
+    if GameTooltip and #merchantMatches > 0 then
+      GameTooltip:SetOwner(self, "ANCHOR_TOP")
+      GameTooltip:AddLine("Forever Craft Vendor Supplies", 0.95, 0.79, 0.36)
+      for i = 1, #merchantMatches do
+        local m = merchantMatches[i]
+        GameTooltip:AddLine(string.format("%dx %s", m.buyQty, m.name), 0.9, 0.92, 0.96)
+      end
+      GameTooltip:Show()
+    end
+  end)
+  merchantBar:SetScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
+  end)
 
   merchantBar:Hide()
   return merchantBar
@@ -937,7 +1031,7 @@ end
 
 function AHDrawer.RefreshMerchantBar(result)
   merchantBuyLocked = false
-  if not isMerchantVisible then
+  if not isMerchantVisible or merchantDismissed then
     if merchantBar then
       merchantBar:Hide()
     end
@@ -978,6 +1072,23 @@ end
 ----------------------------------------------------------------------
 -- LIFECYCLE & EVENTS
 ----------------------------------------------------------------------
+local function shouldAutoOpenDrawer()
+  if drawerCollapsed then
+    return false
+  end
+  if ForeverCraftCharDB and ForeverCraftCharDB.hasOpenedMain then
+    return true
+  end
+  local opts = ForeverCraftCharDB and ForeverCraftCharDB.options
+  if opts and opts.profession and ns.PlayerSync and ns.PlayerSync.GetProfessionSkill then
+    local liveSkill = ns.PlayerSync.GetProfessionSkill(opts.profession)
+    if liveSkill ~= nil and liveSkill < (opts.toSkill or 300) then
+      return true
+    end
+  end
+  return false
+end
+
 function AHDrawer.Init()
   if not CreateFrame or eventFrame then
     return
@@ -1008,7 +1119,7 @@ function AHDrawer.Init()
       if C_Timer and C_Timer.After then
         C_Timer.After(0, anchorDrawerToAH)
       end
-      if drawerCollapsed then
+      if not shouldAutoOpenDrawer() then
         if drawer then drawer:Hide() end
         if toggleTab then toggleTab:Show() end
       else
@@ -1071,9 +1182,9 @@ function AHDrawer.Init()
         if avail == 0 then
           buyState.statusMsg = "0 listed on AH right now."
         elseif avail < target.remaining then
-          buyState.statusMsg = string.format("Only %d/%d listed — click Quote to buy %d.", avail, target.remaining, avail)
+          buyState.statusMsg = string.format("Only %d/%d listed - click Check Price to buy %d.", avail, target.remaining, avail)
         else
-          buyState.statusMsg = string.format("Live: %s/ea (%d listed) — click Quote!", ns.Pricing.FormatCopperPlain(avgUnit), avail)
+          buyState.statusMsg = string.format("Live: %s/ea (%d listed) - click Check Price.", ns.Pricing.FormatCopperPlain(avgUnit), avail)
         end
         AHDrawer.Refresh(ns.lastResult)
       end
@@ -1084,7 +1195,7 @@ function AHDrawer.Init()
         buyState.status = "ready"
         buyState.stateStartedAt = GetTime and GetTime() or 0
         buyState.statusMsg = string.format(
-          "Locked %s/ea — click again to buy!",
+          "Price locked %s/ea - click Confirm Buy!",
           ns.Pricing.FormatCopperPlain(buyState.quotedUnitPrice)
         )
         AHDrawer.Refresh(ns.lastResult)
@@ -1142,6 +1253,7 @@ function AHDrawer.Init()
       end
     elseif event == "MERCHANT_SHOW" then
       isMerchantVisible = true
+      merchantDismissed = false
       merchantBuyLocked = false
       if not ns.lastResult and ns.RecomputeAndRender then
         ns.RecomputeAndRender()
@@ -1149,6 +1261,7 @@ function AHDrawer.Init()
       AHDrawer.RefreshMerchantBar(ns.lastResult)
     elseif event == "MERCHANT_CLOSED" then
       isMerchantVisible = false
+      merchantDismissed = false
       merchantBuyLocked = false
       merchantMatches = {}
       merchantTotalCopper = 0

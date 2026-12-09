@@ -1,20 +1,18 @@
 # Forever Craft
 
-Live profession leveling optimizer addon for **World of Warcraft: Forever** (Classic+, level 60 cap). Calculates the cheapest route for all 8 crafting professions directly inside the game using your live Auction House prices and exact WoW: Forever skill thresholds — no companion app, login, or external libraries required.
+Live profession leveling guide & optimizer for **World of Warcraft: Forever** (Classic+, level 60 cap). Calculates the cheapest crafting route for all 8 professions right inside the game using your live Auction House prices and exact WoW: Forever skill-up levels — no companion app, login, or extra addons required.
 
-## What It Does
-- **Minimap Button (`FC`) + Full In-Game Wizard:** Click the golden `FC` button on your minimap (or type `/fc`) to pick any of the 8 crafting professions (`Tailoring`, `Leatherworking`, `Alchemy`, `Blacksmithing`, `Engineering`, `Enchanting`, `Cooking`, `First Aid`), any `From -> To` skill range, 1-click Forever alt presets (`230 Mooncloth`, `250 Salt Shaker`, `275 Transmute`, `1 -> 300`), `Fastest / Balanced / Cheapest` priority, `Working Overtime (0–5)`, vendor discounts (`0% / -10% / -20%`), `Green` tolerance, closed-loop `+1σ / +2σ` RNG risk margins, craft-time weighting (`Off / 30g/h / 60g/h / 120g/h`), `Disenchant` EV vs. vendor sell-back (with separate `Expected` / `Safe -1σ` DE risk), `Trainer-only`, and `AH resale`.
-- **Live Auction House Prices:**
-  1. Reads live scanned prices automatically from **aux / auxForever**, **Auctionator**, or **TSM** if installed.
-  2. Built-in **1-click Scan AH** button at any Auctioneer — runs a fast ~3s full `getAll` order-book scan when off cooldown, or Shift-click / automatic fallback to a targeted scan of just the active profession's crafting materials (`22–164` items).
-  3. Ships with a bundled fallback snapshot so routes work immediately before your first AH visit.
-- **Exact 3-Pass Solver in Pure Lua 5.1:** `2,177` exact WoW: Forever recipes, intermediate reuse coupling (Bolts, Blasting Powders, Grinding Stones ride to grey at `0c` waste), order-book clearing curves, and mandatory Enchanting rod milestones.
-- **Live In-Game Sync, AH Click-Buy & Crafting Companion:**
-  - Automatically reads your character's learned professions, exact current skill level, faction, and bags + cached bank while preserving your saved configuration across reloads.
-  - **Docked Auction House Click-Buy Drawer:** Auto-docks to the AH with a 2-click Quote → Buy commodity loop, >25% price-spike guard, session in-mail tracking, manual check-off, Auctionator quick-push, and 1-click Merchant vendor mat auto-buy.
-  - **Trainer Waypoints + Flight & Boat Routing:** Click `[Pin]` on any trainer step (or `/fc trainer`) to drop a native Blizzard map pin + SuperTrack arrow (and TomTom pin) with faction-aware flight path, boat, zeppelin, and tram routes (Shift-click pins the departure dock/zeppelin).
-  - **Optional Mini-HUD & Crafting Bar:** Compact draggable Mini-HUD (`/fc mini`) showing current + next step, docked Professions companion bar, **Stop Alert** (chime + center-screen banner + 1-click secure `Stop Cast` button when you ding the next step), and **"Short 1 Ding" rescue** alerts.
-  - Shared `FC1:...` config Import/Export string + `TSM` shopping export.
+## Quick Start (3 Steps)
+1. **Pick your profession & goal:** Click the golden **FC** minimap button (or type `/fc`). Forever Craft detects your learned professions, skill level, and bags/bank automatically. Pick a target (`1 -> 300`, or an alt cooldown goal like `230 Mooncloth`) and choose **Fastest**, **Balanced**, or **Cheapest**.
+2. **Buy your shopping list:** Visit any Auctioneer, click **Scan AH** for live prices, and use the docked **FC Buy List** (`1. Check Price -> 2. Confirm Buy` per material, with a price-spike guard and 1-click Merchant Buy for vendor thread/vials).
+3. **Craft & follow trainer pins:** Open your profession window — the docked companion bar selects each recipe in 1 click, pins your next trainer with boat/flight directions, and alerts you the moment you hit the skill cap so you stop overcrafting.
+
+## Highlights
+- **All 8 Crafting Professions:** Tailoring, Leatherworking, Alchemy, Blacksmithing, Engineering, Enchanting, Cooking, and First Aid — using all `2,177` exact WoW: Forever thresholds and automatic intermediate reuse (Bolts, Blasting Powders, Grinding Stones).
+- **Live Auction House Prices:** Reads prices automatically from **aux / auxForever**, **Auctionator**, or **TSM** if installed, or runs a built-in ~3s **Scan AH** directly at any Auctioneer (with bundled sample prices ready before your first visit).
+- **Clean by Default, Deep When You Want It:** Simple 2-row setup up front; click **Options** anytime for Working Overtime perk (`0/5-5/5`), faction vendor discounts (`0%/-10%/-20%`), green-recipe tolerance, bad-luck mat buffers, AH resale, Disenchant recovery, craft-time weighting, and shareable codes.
+- **Docked AH Buy List & 1-Click Merchant Bar:** 2-click commodity buying, >25% price-spike guard with Skip, in-mail tracking across reloads, Auctionator list export, and 1-click 5-pack-safe vendor mat buying.
+- **Trainer Map Pins & Mini-HUD:** Click **Pin** on any trainer row (or `/fc trainer`) for a native Blizzard map pin + SuperTrack arrow (and TomTom) with flight path, boat, zeppelin, and tram directions. Toggle the draggable Mini-HUD with `/fc mini`.
 
 ## Installation
 1. Download `ForeverCraft.zip` from the latest Release (or the Forever Craft website).

@@ -565,7 +565,7 @@ local function ensureMiniFrame()
   alertTxt:SetWordWrap(false)
   miniFrame.alertTxt = alertTxt
 
-  local rescueBtn = makeBtn(miniFrame, 56, 18, "+1 AH", function()
+  local rescueBtn = makeBtn(miniFrame, 60, 18, "+1 Mats", function()
     local a = miniFrame._alert
     if not a then return end
     if a.kind == "rescue_bag" and a.rescueRecipe and ns.PlayerSync then
@@ -573,11 +573,23 @@ local function ensureMiniFrame()
     elseif a.kind == "rescue_buy" and a.rescueStep then
       addOneCraftTopUp(a.rescueStep)
     end
-  end, "Quick action for bad-RNG rescue")
+  end, "Add 1 craft's missing mats to your Shopping List")
   rescueBtn:SetPoint("BOTTOMRIGHT", -6, 5)
   rescueBtn:SetStyle(C.bgWarn, C.borderAu, C.gold)
   rescueBtn:Hide()
   miniFrame.rescueBtn = rescueBtn
+
+  -- Secure 1-click /stopcasting button on Mini-HUD (combat-guarded!)
+  local miniStopBtn = makeBox("Button", "ForeverCraftMiniSecureStopBtn", miniFrame, "SecureActionButtonTemplate")
+  miniStopBtn:SetSize(68, 18)
+  miniStopBtn:SetPoint("BOTTOMRIGHT", -6, 5)
+  stylePanel(miniStopBtn, C.bgEmerald, C.borderEm)
+  local mSecLbl = miniStopBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  applyCompactFont(mSecLbl, 10)
+  mSecLbl:SetPoint("CENTER", 0, 0)
+  mSecLbl:SetText("|cff34d399Stop Cast|r")
+  miniStopBtn:Hide()
+  miniFrame.secureStopBtn = miniStopBtn
 
   miniFrame:Hide()
   return miniFrame
@@ -586,9 +598,10 @@ end
 ----------------------------------------------------------------------
 -- PROFESSIONS / TRADESKILL WINDOW COMPANION BAR
 ----------------------------------------------------------------------
+local secureStopApplied = {}
 local function ensureSecureStopAttributes(btn)
-  if not btn or secureStopAttrsApplied or inCombat() then
-    if not secureStopAttrsApplied and inCombat() then
+  if not btn or secureStopApplied[btn] or inCombat() then
+    if btn and not secureStopApplied[btn] and inCombat() then
       pendingCombatRefresh = true
     end
     return
@@ -600,7 +613,7 @@ local function ensureSecureStopAttributes(btn)
     local ok1 = pcall(btn.SetAttribute, btn, "type", "macro")
     local ok2 = pcall(btn.SetAttribute, btn, "macrotext", "/stopcasting")
     if ok1 and ok2 then
-      secureStopAttrsApplied = true
+      secureStopApplied[btn] = true
     end
   end
 end
@@ -639,23 +652,14 @@ local function ensureCraftBar()
     end
   end, "Hide companion bar for this session")
   closeBtn:SetPoint("TOPRIGHT", -5, -4)
-
-  local stopBtn = makeBtn(craftBar, 74, 18, "Stop Alert", function()
-    local opts = ForeverCraftCharDB and ForeverCraftCharDB.options
-    if opts then
-      opts.autoStopCraft = not (opts.autoStopCraft ~= false)
-      CraftCompanion.Refresh(ns.lastResult)
-    end
-  end, "Chime + banner + 1-click Stop Cast button when you ding the target skill for the next recipe")
-  stopBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
-  craftBar.stopBtn = stopBtn
+  craftBar.closeBtn = closeBtn
 
   local selBtn = makeBtn(craftBar, 52, 18, "Select", function()
     if craftBar._curStep and ns.PlayerSync then
       ns.PlayerSync.SelectTradeSkillByName(craftBar._curStep.recipeName, craftBar._curStep.recipeId)
     end
   end, "Jump directly to the current Forever Craft step recipe")
-  selBtn:SetPoint("RIGHT", stopBtn, "LEFT", -4, 0)
+  selBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
   selBtn:SetStyle(C.bgGold, C.borderAu, C.gold)
   craftBar.selBtn = selBtn
 
@@ -694,7 +698,7 @@ local function ensureCraftBar()
   secureStopBtn:Hide()
   craftBar.secureStopBtn = secureStopBtn
 
-  local rescueBtn = makeBtn(craftBar, 64, 18, "+1 to AH", function()
+  local rescueBtn = makeBtn(craftBar, 64, 18, "+1 Mats", function()
     local a = craftBar._alert
     if not a then return end
     if a.kind == "rescue_bag" and a.rescueRecipe and ns.PlayerSync then
@@ -702,7 +706,7 @@ local function ensureCraftBar()
     elseif a.kind == "rescue_buy" and a.rescueStep then
       addOneCraftTopUp(a.rescueStep)
     end
-  end, "Rescue bad RNG when 1-3 points short of next recipe")
+  end, "Add 1 craft's missing mats to your Shopping List")
   rescueBtn:SetPoint("BOTTOMRIGHT", -5, 4)
   rescueBtn:SetStyle(C.bgWarn, C.borderAu, C.gold)
   rescueBtn:Hide()
@@ -739,11 +743,18 @@ end
 -- PUBLIC API
 ----------------------------------------------------------------------
 function CraftCompanion.ShowMini()
-  ensureMiniFrame()
   if ForeverCraftCharDB then
     ForeverCraftCharDB.miniShown = true
   end
+  if inCombat() then
+    pendingCombatRefresh = true
+    return
+  end
+  ensureMiniFrame()
   if miniFrame then
+    if miniFrame.secureStopBtn then
+      ensureSecureStopAttributes(miniFrame.secureStopBtn)
+    end
     miniFrame:Show()
   end
   if not ns.lastResult and ns.RecomputeAndRender then
@@ -756,6 +767,10 @@ end
 function CraftCompanion.HideMini()
   if ForeverCraftCharDB then
     ForeverCraftCharDB.miniShown = false
+  end
+  if inCombat() then
+    pendingCombatRefresh = true
+    return
   end
   if miniFrame then
     miniFrame:Hide()
@@ -775,6 +790,10 @@ function CraftCompanion.IsMiniShown()
 end
 
 function CraftCompanion.ResetMiniPosition()
+  if inCombat() then
+    pendingCombatRefresh = true
+    return
+  end
   if miniFrame and UIParent then
     miniFrame:ClearAllPoints()
     miniFrame:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -36, -180)
@@ -855,64 +874,88 @@ function CraftCompanion.Refresh(result)
 
   -- 1. Render Floating Mini-HUD (if shown)
   if miniFrame and miniFrame:IsShown() then
-    miniFrame._curStep = curStep
-    miniFrame._pinTrainer = pinTrainer
-    miniFrame._alert = activeAlert
-    miniFrame.title:SetText(string.format("|cfff2c95cFC|r · %s |cff34d399%s|r", pName, skillLabel))
-
-    if curAct and curAct.kind == "trainer" then
-      local t = curAct.trainer
-      miniFrame.curTitle:SetText("|cfff2c95c" .. curAct.title .. "|r")
-      miniFrame.curSub:SetText(string.format("%s — %s", t.name, t.zone))
-      miniFrame.selBtn:Hide()
-    elseif curStep then
-      local bagCan = ns.PlayerSync and ns.PlayerSync.GetCraftableFromBags(curStep.materials) or 0
-      miniFrame.curTitle:SetText("|cfff2c95c" .. curStep.recipeName .. "|r")
-      miniFrame.curSub:SetText(string.format("%d->%d · ~%dx (bags: %d)", curStep.fromSkill, curStep.toSkill, curStep.crafts, bagCan))
-      miniFrame.selBtn:Show()
+    if inCombat() then
+      pendingCombatRefresh = true
     else
-      miniFrame.curTitle:SetText("|cff34d399Route Complete!|r")
-      miniFrame.curSub:SetText(string.format("Reached target %d in %s", opts.toSkill, pName))
-      miniFrame.selBtn:Hide()
-    end
-
-    if nextAct and nextAct.kind == "trainer" then
-      miniFrame.nextTxt:SetText("|cfff2c95cNext:|r " .. nextAct.shortTitle .. " — " .. nextAct.trainer.zone)
-    elseif nextAct and nextAct.step then
-      miniFrame.nextTxt:SetText(string.format("|cff7c8496Next:|r %d->%d %s", nextAct.step.fromSkill, nextAct.step.toSkill, nextAct.step.recipeName))
-    else
-      miniFrame.nextTxt:SetText("|cff7c8496Final step of this route|r")
-    end
-
-    if pinTrainer then
-      miniFrame.pinBtn:Show()
-      if ns.Waypoints then
-        local fac = ns.PlayerSync and ns.PlayerSync.GetPlayerFaction() or "alliance"
-        local plan = ns.Waypoints.BuildTrainerPlan(pinTrainer, fac)
-        miniFrame.pinBtn._tooltip = plan and ("Pin " .. pinTrainer.name .. "\n" .. plan.routeText .. "\n(Shift-click for boat/zeppelin hub)") or "Pin trainer"
+      if miniFrame.secureStopBtn then
+        ensureSecureStopAttributes(miniFrame.secureStopBtn)
       end
-    else
-      miniFrame.pinBtn:Hide()
-    end
+      miniFrame._curStep = curStep
+      miniFrame._pinTrainer = pinTrainer
+      miniFrame._alert = activeAlert
+      miniFrame.title:SetText(string.format("|cfff2c95cFC|r · %s |cff34d399%s|r", pName, skillLabel))
 
-    if activeAlert then
-      miniFrame:SetHeight(118)
-      if activeAlert.kind == "stopped" or activeAlert.kind == "keep_crafting" then
-        miniFrame.alertTxt:SetText("|cff34d399" .. activeAlert.text .. "|r")
-        miniFrame.rescueBtn:Hide()
-      elseif activeAlert.kind == "rescue_bag" then
-        miniFrame.alertTxt:SetText("|cfff2c95c" .. activeAlert.text .. "|r")
-        miniFrame.rescueBtn.label:SetText("Select")
-        miniFrame.rescueBtn:Show()
+      local isCurTrainer = (curAct and curAct.kind == "trainer")
+      if isCurTrainer then
+        local t = curAct.trainer
+        miniFrame.curTitle:SetText("|cfff2c95c" .. curAct.title .. "|r")
+        miniFrame.curSub:SetText(string.format("%s - %s", t.name, t.zone))
+        miniFrame.selBtn:Hide()
+      elseif curStep then
+        local bagCan = ns.PlayerSync and ns.PlayerSync.GetCraftableFromBags(curStep.materials) or 0
+        local totalMake = (curStep.crafts or 0) + (curStep.extraCrafted or 0)
+        local bagTag = bagCan == 0 and "|cfff2c95c(have 0)|r" or string.format("(have %d)", bagCan)
+        miniFrame.curTitle:SetText("|cfff2c95c" .. curStep.recipeName .. "|r")
+        miniFrame.curSub:SetText(string.format("%d->%d · Make ~%d %s", curStep.fromSkill, curStep.toSkill, totalMake, bagTag))
+        miniFrame.selBtn:Show()
       else
-        miniFrame.alertTxt:SetText("|cfff2c95c" .. activeAlert.text .. "|r")
-        miniFrame.rescueBtn.label:SetText("+1 AH")
-        miniFrame.rescueBtn:Show()
+        miniFrame.curTitle:SetText("|cff34d399Route Complete!|r")
+        miniFrame.curSub:SetText(string.format("Reached target %d in %s", opts.toSkill, pName))
+        miniFrame.selBtn:Hide()
       end
-    else
-      miniFrame:SetHeight(98)
-      miniFrame.alertTxt:SetText("")
-      miniFrame.rescueBtn:Hide()
+
+      if nextAct and nextAct.kind == "trainer" then
+        miniFrame.nextTxt:SetText("|cfff2c95cNext:|r " .. nextAct.shortTitle .. " - " .. nextAct.trainer.zone)
+      elseif nextAct and nextAct.step then
+        miniFrame.nextTxt:SetText(string.format("|cff7c8496Next:|r %d->%d %s", nextAct.step.fromSkill, nextAct.step.toSkill, nextAct.step.recipeName))
+      else
+        miniFrame.nextTxt:SetText("|cff7c8496Final step of this route|r")
+      end
+
+      if pinTrainer then
+        miniFrame.pinBtn:ClearAllPoints()
+        if isCurTrainer then
+          miniFrame.pinBtn:SetPoint("TOPRIGHT", -6, -34)
+        else
+          miniFrame.pinBtn:SetPoint("TOPRIGHT", -6, -73)
+        end
+        miniFrame.pinBtn:Show()
+        if ns.Waypoints then
+          local fac = ns.PlayerSync and ns.PlayerSync.GetPlayerFaction() or "alliance"
+          local plan = ns.Waypoints.BuildTrainerPlan(pinTrainer, fac)
+          miniFrame.pinBtn._tooltip = plan and ("Pin " .. pinTrainer.name .. "\n" .. plan.routeText .. "\n(Shift-click for boat/zeppelin hub)") or "Pin trainer"
+        end
+      else
+        miniFrame.pinBtn:Hide()
+      end
+
+      if activeAlert then
+        miniFrame:SetHeight(118)
+        if activeAlert.kind == "stopped" then
+          miniFrame.alertTxt:SetText("|cff34d399" .. activeAlert.text .. "|r")
+          miniFrame.rescueBtn:Hide()
+          if miniFrame.secureStopBtn then miniFrame.secureStopBtn:Show() end
+        elseif activeAlert.kind == "keep_crafting" then
+          miniFrame.alertTxt:SetText("|cff34d399" .. activeAlert.text .. "|r")
+          miniFrame.rescueBtn:Hide()
+          if miniFrame.secureStopBtn then miniFrame.secureStopBtn:Hide() end
+        elseif activeAlert.kind == "rescue_bag" then
+          miniFrame.alertTxt:SetText("|cfff2c95c" .. activeAlert.text .. "|r")
+          miniFrame.rescueBtn.label:SetText("Select")
+          miniFrame.rescueBtn:Show()
+          if miniFrame.secureStopBtn then miniFrame.secureStopBtn:Hide() end
+        else
+          miniFrame.alertTxt:SetText("|cfff2c95c" .. activeAlert.text .. "|r")
+          miniFrame.rescueBtn.label:SetText("+1 Mats")
+          miniFrame.rescueBtn:Show()
+          if miniFrame.secureStopBtn then miniFrame.secureStopBtn:Hide() end
+        end
+      else
+        miniFrame:SetHeight(98)
+        miniFrame.alertTxt:SetText("")
+        miniFrame.rescueBtn:Hide()
+        if miniFrame.secureStopBtn then miniFrame.secureStopBtn:Hide() end
+      end
     end
   end
 
@@ -942,24 +985,15 @@ function CraftCompanion.Refresh(result)
     bar._pinTrainer = pinTrainer
     bar._alert = activeAlert
 
-    local savedOpts = ForeverCraftCharDB and ForeverCraftCharDB.options
-    local autoStop = not savedOpts or savedOpts.autoStopCraft ~= false
-    if autoStop then
-      bar.stopBtn.label:SetText("StopAlert ON")
-      bar.stopBtn:SetStyle(C.bgEmerald, C.borderEm, C.emerald)
-    else
-      bar.stopBtn.label:SetText("StopAlert OFF")
-      bar.stopBtn:SetStyle(C.bgInset, C.border, C.textMute)
-    end
-
     local showSel = false
     if curAct and curAct.kind == "trainer" then
-      bar.topTxt:SetText(string.format("|cfff2c95cFC TRAIN:|r %s — %s (%s)", curAct.title, curAct.trainer.name, curAct.trainer.zone))
+      bar.topTxt:SetText(string.format("|cfff2c95cFC TRAIN:|r %s - %s (%s)", curAct.title, curAct.trainer.name, curAct.trainer.zone))
       bar.selBtn:Hide()
     elseif curStep then
       local bagCan = ns.PlayerSync and ns.PlayerSync.GetCraftableFromBags(curStep.materials) or 0
-      local extraTag = (curStep.extraCrafted and curStep.extraCrafted > 0) and string.format("+%d", curStep.extraCrafted) or ""
-      bar.topTxt:SetText(string.format("|cfff2c95cFC:|r %s (%d->%d) · ~%d%sx (bags %d)", curStep.recipeName, curStep.fromSkill, curStep.toSkill, curStep.crafts, extraTag, bagCan))
+      local totalMake = (curStep.crafts or 0) + (curStep.extraCrafted or 0)
+      local bagTag = bagCan == 0 and "|cfff2c95c(have 0)|r" or string.format("(have %d)", bagCan)
+      bar.topTxt:SetText(string.format("|cfff2c95cFC:|r %s (%d->%d) · Make ~%d %s", curStep.recipeName, curStep.fromSkill, curStep.toSkill, totalMake, bagTag))
       bar.selBtn:Show()
       showSel = true
     else
@@ -970,14 +1004,14 @@ function CraftCompanion.Refresh(result)
     local showPin = pinTrainer ~= nil
     if showPin then
       bar.pinBtn:ClearAllPoints()
-      bar.pinBtn:SetPoint("RIGHT", showSel and bar.selBtn or bar.stopBtn, "LEFT", -4, 0)
+      bar.pinBtn:SetPoint("RIGHT", showSel and bar.selBtn or bar.closeBtn, "LEFT", -4, 0)
       bar.pinBtn:Show()
     else
       bar.pinBtn:Hide()
     end
 
     -- Dynamically anchor topTxt RIGHT to the leftmost visible right-side button
-    local topRightAnchor = showPin and bar.pinBtn or (showSel and bar.selBtn or bar.stopBtn)
+    local topRightAnchor = showPin and bar.pinBtn or (showSel and bar.selBtn or bar.closeBtn)
     bar.topTxt:ClearAllPoints()
     bar.topTxt:SetPoint("TOPLEFT", 10, -6)
     bar.topTxt:SetPoint("RIGHT", topRightAnchor, "LEFT", -6, 0)
@@ -1003,7 +1037,7 @@ function CraftCompanion.Refresh(result)
         if bar.secureStopBtn then bar.secureStopBtn:Hide() end
       else
         bar.botTxt:SetText("|cfff2c95c" .. activeAlert.text .. "|r")
-        bar.rescueBtn.label:SetText("+1 to AH")
+        bar.rescueBtn.label:SetText("+1 Mats")
         bar.rescueBtn:Show()
         showBotBtn = bar.rescueBtn
         if bar.secureStopBtn then bar.secureStopBtn:Hide() end
@@ -1013,7 +1047,7 @@ function CraftCompanion.Refresh(result)
       bar.rescueBtn:Hide()
       if bar.secureStopBtn then bar.secureStopBtn:Hide() end
     elseif nextAct and nextAct.kind == "trainer" then
-      bar.botTxt:SetText("|cfff2c95cNext:|r " .. nextAct.shortTitle .. " — " .. nextAct.trainer.zone)
+      bar.botTxt:SetText("|cfff2c95cNext:|r " .. nextAct.shortTitle .. " - " .. nextAct.trainer.zone)
       bar.rescueBtn:Hide()
       if bar.secureStopBtn then bar.secureStopBtn:Hide() end
     elseif nextAct and nextAct.step then
@@ -1021,7 +1055,7 @@ function CraftCompanion.Refresh(result)
       bar.rescueBtn:Hide()
       if bar.secureStopBtn then bar.secureStopBtn:Hide() end
     else
-      bar.botTxt:SetText("Final step — chime & alert will trigger on ding.")
+      bar.botTxt:SetText("Final step - chime & alert will trigger on ding.")
       bar.rescueBtn:Hide()
       if bar.secureStopBtn then bar.secureStopBtn:Hide() end
     end
@@ -1056,9 +1090,19 @@ function CraftCompanion.Init()
       if craftBar and craftBar.secureStopBtn then
         ensureSecureStopAttributes(craftBar.secureStopBtn)
       end
+      if ForeverCraftCharDB and ForeverCraftCharDB.miniShown then
+        ensureMiniFrame()
+        if miniFrame then
+          if miniFrame.secureStopBtn then ensureSecureStopAttributes(miniFrame.secureStopBtn) end
+          miniFrame:Show()
+        end
+      elseif miniFrame then
+        miniFrame:Hide()
+      end
       if not isTradeSkillOpen or craftBarDismissed then
         if craftBar then craftBar:Hide() end
-      elseif ns.lastResult then
+      end
+      if ns.lastResult then
         CraftCompanion.Refresh(ns.lastResult)
       end
     end

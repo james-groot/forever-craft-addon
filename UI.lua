@@ -1037,20 +1037,46 @@ local function getOrCreateRouteRow(idx)
   row.costTxt:SetWidth(76)
   row.costTxt:SetJustifyH("RIGHT")
 
-  local pinBtn = makeFlatButton(row, 42, 16, "Pin", function(self)
-    local step = self:GetParent()._step
-    if step and step.trainer and ns.Waypoints then
+  local pinBtn = makeFlatButton(row, 48, 20, "Pin", function(self)
+    local parentRow = self:GetParent()
+    local trainer = (parentRow._action and parentRow._action.trainer) or (parentRow._step and parentRow._step.trainer)
+    if trainer and ns.Waypoints then
       local fac = ns.PlayerSync and ns.PlayerSync.GetPlayerFaction() or "alliance"
-      ns.Waypoints.PinTrainer(step.trainer, fac, IsShiftKeyDown and IsShiftKeyDown())
+      ns.Waypoints.PinTrainer(trainer, fac, IsShiftKeyDown and IsShiftKeyDown())
     end
   end)
-  pinBtn:SetPoint("BOTTOMRIGHT", -8, 4)
+  pinBtn:SetPoint("RIGHT", -8, 0)
   pinBtn:SetActive(true, true)
   pinBtn:Hide()
   row.pinBtn = pinBtn
 
   row:SetScript("OnEnter", function(self)
     stylePanel(self, C.bgHover, C.borderHi)
+    if GameTooltip and self._action and self._action.kind == "trainer" then
+      local a = self._action
+      local t = a.trainer
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:AddLine(a.title, 0.95, 0.79, 0.36)
+      GameTooltip:AddLine(string.format("%s — %s (%s)", t.name, t.zone, t.coords or "see route"), 0.85, 0.88, 0.94, true)
+      if t.extra then
+        GameTooltip:AddLine(t.extra, 0.95, 0.79, 0.36, true)
+      end
+      if a.plan and a.plan.routeText then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Travel: " .. a.plan.routeText, 0.49, 0.83, 0.99, true)
+      end
+      if t.travelTip then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(t.travelTip, 0.2, 0.83, 0.6, true)
+      end
+      GameTooltip:AddLine(" ")
+      GameTooltip:AddLine("Click: Pin trainer on map & print route", 0.95, 0.79, 0.36)
+      if a.plan and a.plan.transitHub then
+        GameTooltip:AddLine("Shift-click: Pin departure boat/zeppelin hub", 0.65, 0.72, 0.82)
+      end
+      GameTooltip:Show()
+      return
+    end
     if GameTooltip and self._step then
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       if self._step.resultItemId and GameTooltip.SetItemByID then
@@ -1100,13 +1126,18 @@ local function getOrCreateRouteRow(idx)
   end)
 
   row:SetScript("OnLeave", function(self)
-    stylePanel(self, self._baseBg or C.bgPanel, C.border)
+    stylePanel(self, self._baseBg or C.bgPanel, self._baseBd or C.border)
     if GameTooltip then
       GameTooltip:Hide()
     end
   end)
 
   row:SetScript("OnClick", function(self)
+    if self._action and self._action.kind == "trainer" and self._action.trainer and ns.Waypoints then
+      local fac = ns.PlayerSync and ns.PlayerSync.GetPlayerFaction() or "alliance"
+      ns.Waypoints.PinTrainer(self._action.trainer, fac, IsShiftKeyDown and IsShiftKeyDown())
+      return
+    end
     if self._step and ns.PlayerSync then
       local ok = ns.PlayerSync.SelectTradeSkillByName(self._step.recipeName, self._step.recipeId)
       if not ok and ns.Print then
@@ -1231,7 +1262,10 @@ function UI.Render(result)
   local opts = result.options
   local FormatCopper = ns.Pricing.FormatCopper
   local learned = ns.PlayerSync and ns.PlayerSync.GetLearnedProfessions() or {}
-  local mySkill = ns.PlayerSync and ns.PlayerSync.GetProfessionSkill(opts.profession) or nil
+  local mySkill, myMaxSkill = nil, nil
+  if ns.PlayerSync then
+    mySkill, myMaxSkill = ns.PlayerSync.GetProfessionSkill(opts.profession)
+  end
 
   -- Header status pill + scan button state
   if ns.PriceSource then
@@ -1415,125 +1449,202 @@ function UI.Render(result)
   local timeTag = (tv > 0) and string.format(" | %dg/h", tv) or ""
   local factionTag = (opts.faction == "horde" and "Horde" or "Alliance") .. " | ~" .. durTxt .. timeTag
   if mySkill then
-    routeHeaderSub:SetText(string.format("Your skill: |cff34d399%d|r | %s", mySkill, factionTag))
+    local capStr = myMaxSkill and string.format("%d/%d", mySkill, myMaxSkill) or tostring(mySkill)
+    local capWarn = (myMaxSkill and mySkill >= myMaxSkill and myMaxSkill < 300) and " |cfff2c95c(CAP!)|r" or ""
+    routeHeaderSub:SetText(string.format("Your skill: |cff34d399%s|r%s | %s", capStr, capWarn, factionTag))
   else
     routeHeaderSub:SetText(factionTag)
   end
 
-  -- Render Route Rows
-  local yOffset = 0
-  for i = 1, #result.steps do
-    local st = result.steps[i]
-    local row = getOrCreateRouteRow(i)
-    row._step = st
-
-    local isCurrent = mySkill and mySkill >= st.fromSkill and mySkill < st.toSkill
-    local isDone = mySkill and mySkill >= st.toSkill
-
-    if isCurrent then
-      row._baseBg = { 0.10, 0.125, 0.18, 1 }
-      row.accentBar:SetColorTexture(C.gold[1], C.gold[2], C.gold[3], 1)
-      row.accentBar:Show()
-    elseif isDone then
-      row._baseBg = { 0.055, 0.068, 0.095, 0.95 }
-      row.accentBar:SetColorTexture(C.emerald[1], C.emerald[2], C.emerald[3], 0.6)
-      row.accentBar:Show()
-    else
-      row._baseBg = (i % 2 == 0) and { 0.062, 0.076, 0.108, 0.98 } or C.bgPanel
-      row.accentBar:Hide()
+  -- Build explicit action timeline (interleaving Trainer/Travel action rows with Craft steps)
+  local timeline = ns.BuildActionTimeline and ns.BuildActionTimeline(result, mySkill, myMaxSkill) or {}
+  if #timeline == 0 then
+    for i = 1, #result.steps do
+      timeline[i] = {
+        kind = "craft",
+        step = result.steps[i],
+        isCurrent = mySkill and mySkill >= result.steps[i].fromSkill and mySkill < result.steps[i].toSkill,
+        isDone = mySkill and mySkill >= result.steps[i].toSkill,
+      }
     end
-    stylePanel(row, row._baseBg, C.border)
-
-    local prefix = isDone and "|cff34d399*|r " or ""
-    row.skillTxt:SetText(string.format("%s|cffb9c1d2%d|r|cff596175->|r|cffb9c1d2%d|r", prefix, st.fromSkill, st.toSkill))
-
-    local qtyTag = st.outputQuantity > 1 and string.format(" |cff8f99ad(%dx)|r", st.outputQuantity) or ""
-    local nameColor = isDone and "|cff7c8496" or (isCurrent and "|cfff2c95c" or "|cffeef1f8")
-    row.nameTxt:SetText(nameColor .. st.recipeName .. "|r" .. qtyTag)
-
-    -- Notes
-    local noteLines = {}
-    local wrappedLines = 0
-    for ni = 1, math.min(3, #st.notes) do
-      local n = st.notes[ni]
-      wrappedLines = wrappedLines + math.max(1, math.ceil(#n / 42))
-      if n:sub(1, 6) == "Train " or n:find("tip:", 1, true) or n:sub(1, 12) == "Keep vendor " then
-        noteLines[#noteLines + 1] = "|cfff2c95c" .. n .. "|r"
-      elseif n:sub(1, 9) == "Mandatory" then
-        noteLines[#noteLines + 1] = "|cff7dd3fc" .. n .. "|r"
-      elseif n:find("0g waste", 1, true) or n:sub(1, 11) == "Disenchant " then
-        noteLines[#noteLines + 1] = "|cff34d399" .. n .. "|r"
-      else
-        noteLines[#noteLines + 1] = "|cff80899d" .. n .. "|r"
-      end
-    end
-    row.noteTxt:SetText(table.concat(noteLines, "\n"))
-
-    row.ygTxt:SetText(string.format("|cffd9b44a%d|r|cff525a6c/|r|cff7c8496%d|r", st.yellowSkill, st.greySkill))
-
-    local stepDur = ns.Pricing.FormatDuration(st.craftTimeMs or 0)
-    local subQty = st.craftSigma >= 1
-      and string.format("\n|cff6f788c+/-%d %s|r", math.floor(st.craftSigma + 0.5), stepDur)
-      or ("\n|cff6f788c" .. stepDur .. "|r")
-    row.qtyTxt:SetText("|cffdce1ec" .. tostring(st.crafts) .. "x|r" .. subQty)
-
-    -- Mats per craft
-    local matLines = {}
-    for mi = 1, #st.materials do
-      local m = st.materials[mi]
-      local tag = (m.source == "vendor" and " |cff748096v|r")
-        or (m.source == "crafted" and " |cff34d399c|r")
-        or ""
-      matLines[#matLines + 1] = string.format("|cff7c8496%dx|r |cffcfd5e2%s|r%s", m.countPerCraft, m.name, tag)
-    end
-    row.matsTxt:SetText(table.concat(matLines, "\n"))
-
-    -- Step Net Cost
-    if st.resaleSource == "intermediate" and st.netCost == 0 then
-      row.costTxt:SetText("|cff34d3990c|r\n|cff34d399reused|r")
-    else
-      local costLine = FormatCopper(st.netCost, { creditTone = st.netCost < 0 })
-      if st.resaleCredit > 0 then
-        local srcTag = (st.resaleSource == "ah" and "AH -")
-          or (st.resaleSource == "de" and "DE -")
-          or "vend -"
-        costLine = costLine .. "\n|cff6f788c" .. srcTag .. ns.Pricing.FormatCopperPlain(st.resaleCredit) .. "|r"
-      end
-      row.costTxt:SetText(costLine)
-    end
-
-    -- Trainer waypoint pin button
-    local hasTrainerPin = false
-    if st.trainer and row.pinBtn then
-      hasTrainerPin = true
-      if ns.Waypoints then
-        local plan = ns.Waypoints.BuildTrainerPlan(st.trainer, opts.faction)
-        row.pinBtn._tooltip = plan
-          and string.format(
-            "Pin %s (%s)\n%s\nLeft-click: pin trainer | Shift-click: pin boat/zeppelin",
-            st.trainer.name,
-            st.trainer.zone,
-            plan.routeText
-          )
-          or ("Pin " .. st.trainer.name)
-      end
-      row.pinBtn:Show()
-    elseif row.pinBtn then
-      row.pinBtn:Hide()
-    end
-
-    local matHeight = math.max(1, #st.materials) * 13 + 12
-    local noteHeight = (wrappedLines > 0) and (22 + wrappedLines * 13) or 28
-    local pinMinH = hasTrainerPin and 54 or 36
-    local rowH = math.max(pinMinH, matHeight, noteHeight)
-    row:SetHeight(rowH)
-    row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", 0, -yOffset)
-    row:Show()
-    yOffset = yOffset + rowH + 2
   end
 
-  for i = #result.steps + 1, #routeRows do
+  -- Render Route & Action Rows
+  local yOffset = 0
+  for i = 1, #timeline do
+    local act = timeline[i]
+    local row = getOrCreateRouteRow(i)
+    row._action = act
+
+    if act.kind == "trainer" then
+      row._step = nil
+      local t = act.trainer
+      local isCurrent = act.isCurrent
+      local isDone = act.isDone
+
+      if isCurrent then
+        row._baseBg = { 0.165, 0.135, 0.055, 0.98 }
+        row._baseBd = C.borderAu
+        row.accentBar:SetColorTexture(C.gold[1], C.gold[2], C.gold[3], 1)
+        row.accentBar:Show()
+      elseif isDone then
+        row._baseBg = { 0.055, 0.068, 0.095, 0.95 }
+        row._baseBd = C.border
+        row.accentBar:SetColorTexture(C.emerald[1], C.emerald[2], C.emerald[3], 0.6)
+        row.accentBar:Show()
+      else
+        row._baseBg = { 0.095, 0.088, 0.072, 0.98 }
+        row._baseBd = { 0.30, 0.25, 0.12, 0.85 }
+        row.accentBar:SetColorTexture(C.gold[1], C.gold[2], C.gold[3], 0.7)
+        row.accentBar:Show()
+      end
+      stylePanel(row, row._baseBg, row._baseBd)
+
+      local badgePrefix = isDone and "|cff34d399* TRAIN|r" or "|cfff2c95cTRAIN|r"
+      local atTag = act.atSkill and string.format("\n|cff7c8496at %d|r", act.atSkill) or ""
+      row.skillTxt:SetText(badgePrefix .. atTag)
+
+      row.nameTxt:SetWidth(424)
+      local titleCol = isDone and "|cff7c8496" or "|cfff2c95c"
+      row.nameTxt:SetText(titleCol .. act.title .. "|r  |cffcfd5e2— " .. t.name .. "|r")
+
+      row.noteTxt:SetWidth(424)
+      local detailLines = {}
+      local wrappedLines = 0
+      local locLine = string.format("%s (%s)%s", t.zone, t.coords or "map pin", t.extra and (" · " .. t.extra) or "")
+      detailLines[#detailLines + 1] = "|cffcfd5e2" .. locLine .. "|r"
+      wrappedLines = wrappedLines + math.max(1, math.ceil(#locLine / 72))
+
+      if act.plan and act.plan.routeText then
+        local rtLine = "Travel: " .. act.plan.routeText
+        detailLines[#detailLines + 1] = "|cff7dd3fc" .. rtLine .. "|r"
+        wrappedLines = wrappedLines + math.max(1, math.ceil(#rtLine / 72))
+      end
+      if t.travelTip then
+        detailLines[#detailLines + 1] = "|cff34d399" .. t.travelTip .. "|r"
+        wrappedLines = wrappedLines + math.max(1, math.ceil(#t.travelTip / 72))
+      end
+      row.noteTxt:SetText(table.concat(detailLines, "\n"))
+
+      row.ygTxt:SetText("")
+      row.qtyTxt:SetText("")
+      row.matsTxt:SetText("")
+      row.costTxt:SetText("")
+
+      if row.pinBtn then
+        row.pinBtn._tooltip = act.plan
+          and string.format("Pin %s (%s)\n%s\nLeft-click: pin trainer | Shift-click: pin boat/zeppelin", t.name, t.zone, act.plan.routeText)
+          or ("Pin " .. t.name)
+        row.pinBtn:Show()
+      end
+
+      local rowH = math.max(46, 22 + wrappedLines * 13)
+      row:SetHeight(rowH)
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", 0, -yOffset)
+      row:Show()
+      yOffset = yOffset + rowH + 2
+    else
+      local st = act.step
+      row._step = st
+      row.nameTxt:SetWidth(194)
+      row.noteTxt:SetWidth(242)
+      if row.pinBtn then
+        row.pinBtn:Hide()
+      end
+
+      local isCurrent = act.isCurrent
+      local isDone = act.isDone
+
+      if isCurrent then
+        row._baseBg = { 0.10, 0.125, 0.18, 1 }
+        row._baseBd = C.border
+        row.accentBar:SetColorTexture(C.gold[1], C.gold[2], C.gold[3], 1)
+        row.accentBar:Show()
+      elseif isDone then
+        row._baseBg = { 0.055, 0.068, 0.095, 0.95 }
+        row._baseBd = C.border
+        row.accentBar:SetColorTexture(C.emerald[1], C.emerald[2], C.emerald[3], 0.6)
+        row.accentBar:Show()
+      else
+        row._baseBg = (i % 2 == 0) and { 0.062, 0.076, 0.108, 0.98 } or C.bgPanel
+        row._baseBd = C.border
+        row.accentBar:Hide()
+      end
+      stylePanel(row, row._baseBg, row._baseBd)
+
+      local prefix = isDone and "|cff34d399*|r " or ""
+      row.skillTxt:SetText(string.format("%s|cffb9c1d2%d|r|cff596175->|r|cffb9c1d2%d|r", prefix, st.fromSkill, st.toSkill))
+
+      local qtyTag = st.outputQuantity > 1 and string.format(" |cff8f99ad(%dx)|r", st.outputQuantity) or ""
+      local nameColor = isDone and "|cff7c8496" or (isCurrent and "|cfff2c95c" or "|cffeef1f8")
+      row.nameTxt:SetText(nameColor .. st.recipeName .. "|r" .. qtyTag)
+
+      -- Craft notes (trainer & Theramore travel notes now have their own dedicated TRAIN action row)
+      local noteLines = {}
+      local wrappedLines = 0
+      for ni = 1, #st.notes do
+        local n = st.notes[ni]
+        if n:sub(1, 6) ~= "Train " and n:sub(1, 14) ~= "Theramore tip:" and #noteLines < 3 then
+          wrappedLines = wrappedLines + math.max(1, math.ceil(#n / 40))
+          if n:find("tip:", 1, true) or n:sub(1, 12) == "Keep vendor " then
+            noteLines[#noteLines + 1] = "|cfff2c95c" .. n .. "|r"
+          elseif n:sub(1, 9) == "Mandatory" then
+            noteLines[#noteLines + 1] = "|cff7dd3fc" .. n .. "|r"
+          elseif n:find("0g waste", 1, true) or n:sub(1, 11) == "Disenchant " then
+            noteLines[#noteLines + 1] = "|cff34d399" .. n .. "|r"
+          else
+            noteLines[#noteLines + 1] = "|cff80899d" .. n .. "|r"
+          end
+        end
+      end
+      row.noteTxt:SetText(table.concat(noteLines, "\n"))
+
+      row.ygTxt:SetText(string.format("|cffd9b44a%d|r|cff525a6c/|r|cff7c8496%d|r", st.yellowSkill, st.greySkill))
+
+      local stepDur = ns.Pricing.FormatDuration(st.craftTimeMs or 0)
+      local subQty = st.craftSigma >= 1
+        and string.format("\n|cff6f788c+/-%d %s|r", math.floor(st.craftSigma + 0.5), stepDur)
+        or ("\n|cff6f788c" .. stepDur .. "|r")
+      row.qtyTxt:SetText("|cffdce1ec" .. tostring(st.crafts) .. "x|r" .. subQty)
+
+      -- Mats per craft
+      local matLines = {}
+      for mi = 1, #st.materials do
+        local m = st.materials[mi]
+        local tag = (m.source == "vendor" and " |cff748096v|r")
+          or (m.source == "crafted" and " |cff34d399c|r")
+          or ""
+        matLines[#matLines + 1] = string.format("|cff7c8496%dx|r |cffcfd5e2%s|r%s", m.countPerCraft, m.name, tag)
+      end
+      row.matsTxt:SetText(table.concat(matLines, "\n"))
+
+      -- Step Net Cost
+      if st.resaleSource == "intermediate" and st.netCost == 0 then
+        row.costTxt:SetText("|cff34d3990c|r\n|cff34d399reused|r")
+      else
+        local costLine = FormatCopper(st.netCost, { creditTone = st.netCost < 0 })
+        if st.resaleCredit > 0 then
+          local srcTag = (st.resaleSource == "ah" and "AH -")
+            or (st.resaleSource == "de" and "DE -")
+            or "vend -"
+          costLine = costLine .. "\n|cff6f788c" .. srcTag .. ns.Pricing.FormatCopperPlain(st.resaleCredit) .. "|r"
+        end
+        row.costTxt:SetText(costLine)
+      end
+
+      local matHeight = math.max(1, #st.materials) * 13 + 12
+      local noteHeight = (wrappedLines > 0) and (22 + wrappedLines * 13) or 28
+      local rowH = math.max(36, matHeight, noteHeight)
+      row:SetHeight(rowH)
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", 0, -yOffset)
+      row:Show()
+      yOffset = yOffset + rowH + 2
+    end
+  end
+
+  for i = #timeline + 1, #routeRows do
     routeRows[i]:Hide()
   end
   routeScrollChild:SetHeight(math.max(1, yOffset))

@@ -362,16 +362,124 @@ function Waypoints.PinTrainer(trainer, faction, pinTransitInstead)
   return pinned
 end
 
+local TIER_LABELS = {
+  apprentice = "Apprentice",
+  journeyman = "Journeyman",
+  expert = "Expert",
+  artisan = "Artisan",
+}
+
+--- Build an ordered timeline of explicit actions: Craft steps interleaved with explicit
+--- Trainer / Travel action rows at the exact skill caps & unlock gates.
+--- Uses liveMaxSkill (75 / 150 / 225 / 300) when learned so trained tiers auto-check off
+--- and unlearned cap upgrades (e.g. sitting at 75/75) become the active GOLD action!
+function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
+  local timeline = {}
+  if not result or not result.steps or #result.steps == 0 then
+    return timeline
+  end
+
+  local opts = result.options or {}
+  local profession = opts.profession or "tailoring"
+  local fromSkill = opts.fromSkill or 1
+  local toSkill = opts.toSkill or 300
+  local faction = (opts.faction == "horde") and "horde" or "alliance"
+
+  local profMeta = ns.PROFESSION_MAP and ns.PROFESSION_MAP[profession]
+  local profName = profMeta and profMeta.name or profession
+  local trainers = profMeta and profMeta.trainers and profMeta.trainers[faction]
+  local isQuestArtisan = (profession == "cooking" or profession == "first-aid")
+  local artisanGate = isQuestArtisan and 225 or 200
+
+  local function makeTrainerAction(t, atSkill, capBefore)
+    local isDone = false
+    if liveMaxSkill ~= nil then
+      isDone = (liveMaxSkill >= t.cap)
+    elseif liveSkill ~= nil then
+      isDone = (capBefore == 0) and (liveSkill > 1) or (liveSkill > capBefore)
+    end
+    local plan = Waypoints.BuildTrainerPlan(t, faction)
+    local tierLabel = TIER_LABELS[t.tier] or "Trainer"
+    return {
+      kind = "trainer",
+      trainer = t,
+      tier = t.tier,
+      tierLabel = tierLabel,
+      profName = profName,
+      atSkill = atSkill,
+      cap = t.cap,
+      capBefore = capBefore,
+      plan = plan,
+      title = string.format("Train %s %s (cap %d)", tierLabel, profName, t.cap),
+      shortTitle = string.format("Train %s (%s)", tierLabel, t.name),
+      isDone = isDone,
+      isCurrent = false,
+    }
+  end
+
+  local inserted = {}
+  local wantApprentice = trainers and trainers.apprentice and (fromSkill == 1)
+  local wantJourneyman = trainers and trainers.journeyman and (toSkill > 75)
+    and (fromSkill <= 75 or (liveMaxSkill ~= nil and liveMaxSkill < 150))
+  local wantExpert = trainers and trainers.expert and (toSkill > 150)
+    and (fromSkill <= 150 or (liveMaxSkill ~= nil and liveMaxSkill < 225))
+  local wantArtisan = trainers and trainers.artisan and (toSkill > 225)
+    and (fromSkill <= 225 or (liveMaxSkill ~= nil and liveMaxSkill < 300))
+
+  for i = 1, #result.steps do
+    local st = result.steps[i]
+
+    if wantApprentice and not inserted.apprentice and i == 1 then
+      timeline[#timeline + 1] = makeTrainerAction(trainers.apprentice, 1, 0)
+      inserted.apprentice = true
+    end
+    if wantJourneyman and not inserted.journeyman and st.toSkill > 75 then
+      timeline[#timeline + 1] = makeTrainerAction(trainers.journeyman, math.min(75, st.fromSkill > 0 and st.fromSkill or 75), 75)
+      inserted.journeyman = true
+    end
+    if wantExpert and not inserted.expert and (st.fromSkill >= 125 or st.toSkill > 150) then
+      timeline[#timeline + 1] = makeTrainerAction(trainers.expert, math.min(150, st.fromSkill), 150)
+      inserted.expert = true
+    end
+    if wantArtisan and not inserted.artisan and (st.fromSkill >= artisanGate or st.toSkill > 225) then
+      timeline[#timeline + 1] = makeTrainerAction(trainers.artisan, math.min(225, st.fromSkill), 225)
+      inserted.artisan = true
+    end
+
+    local craftDone = (liveSkill ~= nil and liveSkill >= st.toSkill)
+    timeline[#timeline + 1] = {
+      kind = "craft",
+      step = st,
+      isDone = craftDone,
+      isCurrent = false,
+    }
+  end
+
+  -- Highlight the first non-done action when the character actually has this profession tracked
+  if liveSkill ~= nil or liveMaxSkill ~= nil then
+    for i = 1, #timeline do
+      if not timeline[i].isDone then
+        timeline[i].isCurrent = true
+        break
+      end
+    end
+  end
+
+  return timeline
+end
+
+ns.BuildActionTimeline = Waypoints.BuildActionTimeline
+
 --- Find the next relevant trainer for the active route (starting at or after currentSkill).
-function Waypoints.GetNextTrainer(result, currentSkill)
+function Waypoints.GetNextTrainer(result, currentSkill, currentMaxSkill)
   if not result or not result.steps then
     return nil
   end
-  local skill = currentSkill or (result.options and result.options.fromSkill) or 1
-  for i = 1, #result.steps do
-    local st = result.steps[i]
-    if st.trainer and st.toSkill > skill then
-      return st.trainer, st
+  local timeline = Waypoints.BuildActionTimeline(result, currentSkill, currentMaxSkill)
+  for i = 1, #timeline do
+    local item = timeline[i]
+    if item.kind == "trainer" and not item.isDone then
+      return item.trainer, item
     end
   end
   return nil

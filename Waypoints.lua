@@ -362,16 +362,196 @@ function Waypoints.PinTrainer(trainer, faction, pinTransitInstead)
   return pinned
 end
 
+local TIER_LABELS = {
+  apprentice = "Apprentice",
+  journeyman = "Journeyman",
+  expert = "Expert",
+  artisan = "Artisan",
+}
+
+--- Build an ordered timeline of explicit actions: Craft steps interleaved with explicit
+--- Trainer / Travel action rows at the exact skill caps & unlock gates.
+--- Uses liveMaxSkill (75 / 150 / 225 / 300) when learned so trained tiers auto-check off
+--- and unlearned cap upgrades (e.g. sitting at 75/75) become the active GOLD action!
+function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
+  local timeline = {}
+  if not result or not result.steps or #result.steps == 0 then
+    return timeline
+  end
+
+  local opts = result.options or {}
+  local profession = opts.profession or "tailoring"
+  local fromSkill = opts.fromSkill or 1
+  local toSkill = opts.toSkill or 300
+  local faction = (opts.faction == "horde") and "horde" or "alliance"
+
+  local profMeta = ns.PROFESSION_MAP and ns.PROFESSION_MAP[profession]
+  local profName = profMeta and profMeta.name or profession
+  local trainers = profMeta and profMeta.trainers and profMeta.trainers[faction]
+  local isQuestArtisan = (profession == "cooking" or profession == "first-aid")
+  local artisanGate = isQuestArtisan and 225 or 200
+
+  local function makeTrainerAction(t, atSkill, capBefore)
+    local isDone = false
+    if liveMaxSkill ~= nil then
+      isDone = (liveMaxSkill >= t.cap)
+    elseif liveSkill ~= nil then
+      isDone = (capBefore == 0) and (liveSkill > 1) or (liveSkill > capBefore)
+    end
+    local plan = Waypoints.BuildTrainerPlan(t, faction)
+    local tierLabel = TIER_LABELS[t.tier] or "Trainer"
+    return {
+      kind = "trainer",
+      trainer = t,
+      tier = t.tier,
+      tierLabel = tierLabel,
+      profName = profName,
+      atSkill = atSkill,
+      cap = t.cap,
+      capBefore = capBefore,
+      plan = plan,
+      title = string.format("Train %s %s (cap %d)", tierLabel, profName, t.cap),
+      shortTitle = string.format("Train %s (%s)", tierLabel, t.name),
+      isDone = isDone,
+      isCurrent = false,
+    }
+  end
+
+  local inserted = {}
+  local wantApprentice = trainers and trainers.apprentice and (fromSkill == 1)
+  local wantJourneyman = trainers and trainers.journeyman and (toSkill > 75)
+    and (fromSkill <= 75 or (liveMaxSkill ~= nil and liveMaxSkill < 150))
+  local wantExpert = trainers and trainers.expert and (toSkill > 150)
+    and (fromSkill <= 150 or (liveMaxSkill ~= nil and liveMaxSkill < 225))
+  local wantArtisan = trainers and trainers.artisan and (toSkill > 225)
+    and (fromSkill <= 225 or (liveMaxSkill ~= nil and liveMaxSkill < 300))
+
+  local function makeCraftPart(st, partFrom, partTo)
+    if partFrom == st.fromSkill and partTo == st.toSkill then
+      return st
+    end
+    local totalSpan = math.max(1, st.toSkill - st.fromSkill)
+    local partSpan = math.max(1, partTo - partFrom)
+    local ratio = partSpan / totalSpan
+    local partCrafts = math.max(1, math.floor(st.crafts * ratio + 0.5))
+    return {
+      fromSkill = partFrom,
+      toSkill = partTo,
+      recipeId = st.recipeId,
+      recipeName = st.recipeName,
+      yellowSkill = st.yellowSkill,
+      greySkill = st.greySkill,
+      outputQuantity = st.outputQuantity,
+      castTimeMs = st.castTimeMs,
+      craftTimeMs = math.floor((st.craftTimeMs or 0) * ratio + 0.5),
+      resultItemId = st.resultItemId,
+      sourceType = st.sourceType,
+      crafts = partCrafts,
+      expectedCrafts = math.floor((st.expectedCrafts or partCrafts) * ratio * 10 + 0.5) / 10,
+      craftSigma = math.floor((st.craftSigma or 0) * math.sqrt(ratio) * 10 + 0.5) / 10,
+      grossCost = math.floor((st.grossCost or 0) * ratio + 0.5),
+      resaleCredit = math.floor((st.resaleCredit or 0) * ratio + 0.5),
+      intermediateCredit = math.floor((st.intermediateCredit or 0) * ratio + 0.5),
+      patternCost = (partFrom == st.fromSkill) and (st.patternCost or 0) or 0,
+      netCost = math.floor((st.netCost or 0) * ratio + 0.5),
+      resaleSource = st.resaleSource,
+      disenchant = st.disenchant,
+      materials = st.materials,
+      notes = (partFrom == st.fromSkill) and st.notes or {},
+      trainer = nil,
+      isMilestone = st.isMilestone,
+    }
+  end
+
+  local function pushCraft(stPart)
+    local craftDone = (liveSkill ~= nil and liveSkill >= stPart.toSkill)
+    timeline[#timeline + 1] = {
+      kind = "craft",
+      step = stPart,
+      isDone = craftDone,
+      isCurrent = false,
+    }
+  end
+
+  -- Pre-split any crafting step that crosses a hard skill cap (75, 150, 225) when the step
+  -- started below the tier's unlock skill, so TRAIN rows ALWAYS sit at a legal skill level!
+  local splitSteps = {}
+  local caps = {
+    { cap = 75, unlock = 50, want = wantJourneyman },
+    { cap = 150, unlock = 125, want = wantExpert },
+    { cap = 225, unlock = artisanGate, want = wantArtisan },
+  }
+  for i = 1, #result.steps do
+    local queue = { result.steps[i] }
+    for cIdx = 1, #caps do
+      local c = caps[cIdx]
+      if c.want then
+        local nextQueue = {}
+        for q = 1, #queue do
+          local s = queue[q]
+          if s.fromSkill < c.cap and s.toSkill > c.cap and (s.fromSkill < c.unlock or c.cap == 75) then
+            nextQueue[#nextQueue + 1] = makeCraftPart(s, s.fromSkill, c.cap)
+            nextQueue[#nextQueue + 1] = makeCraftPart(s, c.cap, s.toSkill)
+          else
+            nextQueue[#nextQueue + 1] = s
+          end
+        end
+        queue = nextQueue
+      end
+    end
+    for q = 1, #queue do
+      splitSteps[#splitSteps + 1] = queue[q]
+    end
+  end
+
+  for i = 1, #splitSteps do
+    local st = splitSteps[i]
+
+    if wantApprentice and not inserted.apprentice and i == 1 then
+      timeline[#timeline + 1] = makeTrainerAction(trainers.apprentice, 1, 0)
+      inserted.apprentice = true
+    end
+    if wantJourneyman and not inserted.journeyman and (st.fromSkill >= 75 or st.toSkill > 75) then
+      timeline[#timeline + 1] = makeTrainerAction(trainers.journeyman, math.max(50, math.min(75, st.fromSkill)), 75)
+      inserted.journeyman = true
+    end
+    if wantExpert and not inserted.expert and (st.fromSkill >= 125 or st.toSkill > 150) then
+      timeline[#timeline + 1] = makeTrainerAction(trainers.expert, math.max(125, math.min(150, st.fromSkill)), 150)
+      inserted.expert = true
+    end
+    if wantArtisan and not inserted.artisan and (st.fromSkill >= artisanGate or st.toSkill > 225) then
+      timeline[#timeline + 1] = makeTrainerAction(trainers.artisan, math.max(artisanGate, math.min(225, st.fromSkill)), 225)
+      inserted.artisan = true
+    end
+
+    pushCraft(st)
+  end
+
+  -- Highlight the first non-done action when the character actually has this profession tracked
+  if liveSkill ~= nil or liveMaxSkill ~= nil then
+    for i = 1, #timeline do
+      if not timeline[i].isDone then
+        timeline[i].isCurrent = true
+        break
+      end
+    end
+  end
+
+  return timeline
+end
+
+ns.BuildActionTimeline = Waypoints.BuildActionTimeline
+
 --- Find the next relevant trainer for the active route (starting at or after currentSkill).
-function Waypoints.GetNextTrainer(result, currentSkill)
+function Waypoints.GetNextTrainer(result, currentSkill, currentMaxSkill)
   if not result or not result.steps then
     return nil
   end
-  local skill = currentSkill or (result.options and result.options.fromSkill) or 1
-  for i = 1, #result.steps do
-    local st = result.steps[i]
-    if st.trainer and st.toSkill > skill then
-      return st.trainer, st
+  local timeline = Waypoints.BuildActionTimeline(result, currentSkill, currentMaxSkill)
+  for i = 1, #timeline do
+    local item = timeline[i]
+    if item.kind == "trainer" and not item.isDone then
+      return item.trainer, item
     end
   end
   return nil

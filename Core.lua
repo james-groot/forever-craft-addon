@@ -399,8 +399,11 @@ local function registerSlashCommands()
       end
       if ns.Waypoints and ns.lastResult then
         local opts = ForeverCraftCharDB and ForeverCraftCharDB.options
-        local liveSkill = ns.PlayerSync and opts and ns.PlayerSync.GetProfessionSkill(opts.profession)
-        local tr = ns.Waypoints.GetNextTrainer(ns.lastResult, liveSkill)
+        local liveSkill, liveMaxSkill = nil, nil
+        if ns.PlayerSync and opts then
+          liveSkill, liveMaxSkill = ns.PlayerSync.GetProfessionSkill(opts.profession)
+        end
+        local tr = ns.Waypoints.GetNextTrainer(ns.lastResult, liveSkill, liveMaxSkill)
         if tr then
           local fac = ns.PlayerSync and ns.PlayerSync.GetPlayerFaction() or "alliance"
           ns.Waypoints.PinTrainer(tr, fac, IsShiftKeyDown and IsShiftKeyDown())
@@ -471,6 +474,6 @@ if CreateFrame then
     if ns.CraftCompanion then
       safeInit("CraftCompanion", ns.CraftCompanion.Init)
     end
-    ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.1.1") .. " - click |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")
+    ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.1.2") .. " - click |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")
   end)
 end

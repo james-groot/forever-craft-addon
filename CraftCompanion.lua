@@ -113,22 +113,24 @@ local function makeBtn(parent, w, h, text, onClick, tip)
   return btn
 end
 
---- Locate current active step and next step for the player's current skill level.
-local function findCurrentAndNextStep(result)
+--- Locate current active action (Trainer/Travel or Craft) and next action from the unified timeline.
+local function findCurrentAndNextAction(result)
   if not result or not result.steps or #result.steps == 0 then
-    return nil, nil, nil
+    return nil, nil, nil, nil
   end
   local opts = result.options
-  local liveSkill = ns.PlayerSync and ns.PlayerSync.GetProfessionSkill(opts.profession) or nil
-  local skill = liveSkill or opts.fromSkill
+  local liveSkill, liveMaxSkill = nil, nil
+  if ns.PlayerSync then
+    liveSkill, liveMaxSkill = ns.PlayerSync.GetProfessionSkill(opts.profession)
+  end
 
-  for i = 1, #result.steps do
-    local st = result.steps[i]
-    if skill < st.toSkill then
-      return st, result.steps[i + 1], liveSkill
+  local timeline = ns.BuildActionTimeline and ns.BuildActionTimeline(result, liveSkill, liveMaxSkill) or {}
+  for i = 1, #timeline do
+    if not timeline[i].isDone then
+      return timeline[i], timeline[i + 1], liveSkill, liveMaxSkill
     end
   end
-  return nil, nil, liveSkill
+  return nil, nil, liveSkill, liveMaxSkill
 end
 
 --- Find a bag-ready 1-point bridge craft when player runs out of mats just shy of the next step.
@@ -653,17 +655,22 @@ function CraftCompanion.Refresh(result)
     return
   end
   local opts = result.options
-  local curStep, nextStep, liveSkill = findCurrentAndNextStep(result)
+  local curAct, nextAct, liveSkill, liveMaxSkill = findCurrentAndNextAction(result)
+  local curStep = (curAct and curAct.kind == "craft") and curAct.step or nil
 
-  -- Keep trackedStep updated for Auto-Stop boundary detection
+  -- Keep trackedStep updated for Overcraft alert boundary detection (knows when next action is a Trainer!)
   if curStep then
+    local nextLabel = nil
+    if nextAct then
+      nextLabel = (nextAct.kind == "trainer") and nextAct.shortTitle or (nextAct.step and nextAct.step.recipeName)
+    end
     trackedStep = {
       profession = opts.profession,
       fromSkill = curStep.fromSkill,
       toSkill = curStep.toSkill,
       recipeName = curStep.recipeName,
       recipeId = curStep.recipeId,
-      nextRecipeName = nextStep and nextStep.recipeName or nil,
+      nextRecipeName = nextLabel,
     }
     if liveSkill and not lastSkillByProf[opts.profession] then
       lastSkillByProf[opts.profession] = liveSkill
@@ -673,10 +680,14 @@ function CraftCompanion.Refresh(result)
   end
 
   local activeAlert = evaluateShortOneDing(result, curStep, liveSkill)
-  local pinTrainer = (curStep and curStep.trainer) or (nextStep and nextStep.trainer) or nil
+  local pinTrainer = (curAct and curAct.kind == "trainer" and curAct.trainer)
+    or (nextAct and nextAct.kind == "trainer" and nextAct.trainer)
+    or nil
   local pMeta = ns.PROFESSION_MAP and ns.PROFESSION_MAP[opts.profession]
   local pName = pMeta and pMeta.name or opts.profession
-  local skillLabel = liveSkill and string.format("%d/%d", liveSkill, opts.toSkill) or string.format("%d->%d", opts.fromSkill, opts.toSkill)
+  local skillLabel = liveSkill
+    and (liveMaxSkill and string.format("%d/%d", liveSkill, liveMaxSkill) or string.format("%d/%d", liveSkill, opts.toSkill))
+    or string.format("%d->%d", opts.fromSkill, opts.toSkill)
 
   -- 1. Render Floating Mini-HUD (if shown)
   if miniFrame and miniFrame:IsShown() then
@@ -685,7 +696,12 @@ function CraftCompanion.Refresh(result)
     miniFrame._alert = activeAlert
     miniFrame.title:SetText(string.format("|cfff2c95cFC|r · %s |cff34d399%s|r", pName, skillLabel))
 
-    if curStep then
+    if curAct and curAct.kind == "trainer" then
+      local t = curAct.trainer
+      miniFrame.curTitle:SetText("|cfff2c95c" .. curAct.title .. "|r")
+      miniFrame.curSub:SetText(string.format("%s — %s", t.name, t.zone))
+      miniFrame.selBtn:Hide()
+    elseif curStep then
       local bagCan = ns.PlayerSync and ns.PlayerSync.GetCraftableFromBags(curStep.materials) or 0
       miniFrame.curTitle:SetText("|cfff2c95c" .. curStep.recipeName .. "|r")
       miniFrame.curSub:SetText(string.format("%d->%d · ~%dx (bags: %d)", curStep.fromSkill, curStep.toSkill, curStep.crafts, bagCan))
@@ -696,10 +712,10 @@ function CraftCompanion.Refresh(result)
       miniFrame.selBtn:Hide()
     end
 
-    if nextStep then
-      miniFrame.nextTxt:SetText(string.format("|cff7c8496Next:|r %d->%d %s", nextStep.fromSkill, nextStep.toSkill, nextStep.recipeName))
-    elseif curStep and curStep.trainer then
-      miniFrame.nextTxt:SetText("|cfff2c95cTrainer:|r " .. curStep.trainer.name .. " (" .. curStep.trainer.zone .. ")")
+    if nextAct and nextAct.kind == "trainer" then
+      miniFrame.nextTxt:SetText("|cfff2c95cNext:|r " .. nextAct.shortTitle .. " — " .. nextAct.trainer.zone)
+    elseif nextAct and nextAct.step then
+      miniFrame.nextTxt:SetText(string.format("|cff7c8496Next:|r %d->%d %s", nextAct.step.fromSkill, nextAct.step.toSkill, nextAct.step.recipeName))
     else
       miniFrame.nextTxt:SetText("|cff7c8496Final step of this route|r")
     end
@@ -755,14 +771,17 @@ function CraftCompanion.Refresh(result)
     local savedOpts = ForeverCraftCharDB and ForeverCraftCharDB.options
     local autoStop = not savedOpts or savedOpts.autoStopCraft ~= false
     if autoStop then
-      bar.stopBtn.label:SetText("AutoStop ON")
+      bar.stopBtn.label:SetText("StopAlert ON")
       bar.stopBtn:SetStyle(C.bgEmerald, C.borderEm, C.emerald)
     else
-      bar.stopBtn.label:SetText("AutoStop OFF")
+      bar.stopBtn.label:SetText("StopAlert OFF")
       bar.stopBtn:SetStyle(C.bgInset, C.border, C.textMute)
     end
 
-    if curStep then
+    if curAct and curAct.kind == "trainer" then
+      bar.topTxt:SetText(string.format("|cfff2c95cFC TRAIN:|r %s — %s (%s)", curAct.title, curAct.trainer.name, curAct.trainer.zone))
+      bar.selBtn:Hide()
+    elseif curStep then
       local bagCan = ns.PlayerSync and ns.PlayerSync.GetCraftableFromBags(curStep.materials) or 0
       bar.topTxt:SetText(string.format("|cfff2c95cFC:|r %s (%d->%d) · ~%dx (bags %d)", curStep.recipeName, curStep.fromSkill, curStep.toSkill, curStep.crafts, bagCan))
       bar.selBtn:Show()
@@ -799,8 +818,20 @@ function CraftCompanion.Refresh(result)
           bar.secureStopBtn:Hide()
         end
       end
-    elseif nextStep then
-      bar.botTxt:SetText(string.format("Next: %d->%d %s", nextStep.fromSkill, nextStep.toSkill, nextStep.recipeName))
+    elseif curAct and curAct.kind == "trainer" and curAct.plan then
+      bar.botTxt:SetText("|cff7dd3fcTravel:|r " .. curAct.plan.routeText)
+      bar.rescueBtn:Hide()
+      if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
+        bar.secureStopBtn:Hide()
+      end
+    elseif nextAct and nextAct.kind == "trainer" then
+      bar.botTxt:SetText("|cfff2c95cNext:|r " .. nextAct.shortTitle .. " — " .. nextAct.trainer.zone)
+      bar.rescueBtn:Hide()
+      if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
+        bar.secureStopBtn:Hide()
+      end
+    elseif nextAct and nextAct.step then
+      bar.botTxt:SetText(string.format("Next: %d->%d %s", nextAct.step.fromSkill, nextAct.step.toSkill, nextAct.step.recipeName))
       bar.rescueBtn:Hide()
       if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
         bar.secureStopBtn:Hide()

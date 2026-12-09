@@ -102,9 +102,11 @@ function MinimapButton.Init()
         local prof = (ForeverCraftCharDB and ForeverCraftCharDB.options and ForeverCraftCharDB.options.profession)
           or "tailoring"
         ns.PriceSource.StartScan(prof, IsShiftKeyDown and IsShiftKeyDown())
+      elseif IsShiftKeyDown and IsShiftKeyDown() and ns.CraftCompanion and ns.CraftCompanion.ToggleMini then
+        ns.CraftCompanion.ToggleMini()
       else
         if ns.SyncCharacterToWizard then
-          ns.SyncCharacterToWizard(true)
+          ns.SyncCharacterToWizard(true, false)
         end
         if ns.UI then
           ns.UI.Show()
@@ -147,7 +149,8 @@ function MinimapButton.Init()
     if ns.PriceSource and ns.PriceSource.IsAuctionHouseOpen() then
       GameTooltip:AddLine("|cfff2c95cRight-click:|r Live AH scan", 0.7, 0.75, 0.82)
     else
-      GameTooltip:AddLine("|cffcfd5e2Right-click:|r Sync character skill & open", 0.7, 0.75, 0.82)
+      GameTooltip:AddLine("|cffcfd5e2Right-click:|r Sync character & open", 0.7, 0.75, 0.82)
+      GameTooltip:AddLine("|cffcfd5e2Shift+Right-click:|r Toggle Mini-HUD", 0.7, 0.75, 0.82)
     end
     GameTooltip:AddLine("|cff7c8496Drag to reposition|r")
     GameTooltip:Show()

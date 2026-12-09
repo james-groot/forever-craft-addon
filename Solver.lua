@@ -1328,23 +1328,28 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     local stepNet = stepGross + stepPat - stepInterCredit - resaleCredit
 
     local notes = {}
+    local stepTrainer = nil
     if st.isMilestone then
       notes[#notes + 1] = "Mandatory Enchanting Rod milestone"
     end
     if not annotatedApprentice and st.fromSkill == 1 and trainers and trainers.apprentice then
       notes[#notes + 1] = trainers.apprentice.note
+      stepTrainer = stepTrainer or trainers.apprentice
       annotatedApprentice = true
     end
     if not annotatedJourneyman and needsJourneyman and st.toSkill > 50 and trainers and trainers.journeyman then
       notes[#notes + 1] = trainers.journeyman.note
+      stepTrainer = trainers.journeyman
       annotatedJourneyman = true
     end
     if not annotatedExpert and needsExpert and st.toSkill > 125 and trainers and trainers.expert then
       notes[#notes + 1] = trainers.expert.note
+      stepTrainer = trainers.expert
       annotatedExpert = true
     end
     if not annotatedArtisan and needsArtisan and st.toSkill > artisanTriggerSkill and trainers and trainers.artisan then
       notes[#notes + 1] = trainers.artisan.note
+      stepTrainer = trainers.artisan
       if trainers.artisan.travelTip then
         notes[#notes + 1] = trainers.artisan.travelTip
       end
@@ -1442,6 +1447,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       disenchant = (deInfo and surplusUnits > 0) and deInfo or nil,
       materials = stepMaterials[i],
       notes = notes,
+      trainer = stepTrainer,
       isMilestone = st.isMilestone,
     }
   end

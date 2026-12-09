@@ -9,11 +9,11 @@ Live profession leveling optimizer addon for **World of Warcraft: Forever** (Cla
   2. Built-in **1-click Scan AH** button at any Auctioneer — runs a fast ~3s full `getAll` order-book scan when off cooldown, or Shift-click / automatic fallback to a targeted scan of just the active profession's crafting materials (`22–164` items).
   3. Ships with a bundled fallback snapshot so routes work immediately before your first AH visit.
 - **Exact 3-Pass Solver in Pure Lua 5.1:** `2,177` exact WoW: Forever recipes, intermediate reuse coupling (Bolts, Blasting Powders, Grinding Stones ride to grey at `0c` waste), order-book clearing curves, and mandatory Enchanting rod milestones.
-- **Live In-Game Sync:**
-  - Automatically reads your character's learned professions, exact current skill level, faction, and bags + cached bank.
-  - Highlights your current active step in gold and checks off completed steps as you level up.
-  - Subtracts materials already in your bags/bank from your shopping list and out-of-pocket gold (`Use Bags`).
-  - Click any step to select that recipe in your open TradeSkill window; click any AH shopping item while at the Auctioneer to search it immediately.
+- **Live In-Game Sync, AH Click-Buy & Crafting Companion:**
+  - Automatically reads your character's learned professions, exact current skill level, faction, and bags + cached bank while preserving your saved configuration across reloads.
+  - **Docked Auction House Click-Buy Drawer:** Auto-docks to the AH with a 2-click Quote → Buy commodity loop, >25% price-spike guard, session in-mail tracking, manual check-off, Auctionator quick-push, and 1-click Merchant vendor mat auto-buy.
+  - **Trainer Waypoints + Flight & Boat Routing:** Click `[Pin]` on any trainer step (or `/fc trainer`) to drop a native Blizzard map pin + SuperTrack arrow (and TomTom pin) with faction-aware flight path, boat, zeppelin, and tram routes (Shift-click pins the departure dock/zeppelin).
+  - **Optional Mini-HUD & Crafting Bar:** Compact draggable Mini-HUD (`/fc mini`) showing current + next step, docked Professions companion bar, **Auto-Stop on Overcraft** when you ding the target skill, and **"Short 1 Ding" rescue** alerts.
   - Shared `FC1:...` config Import/Export string + `TSM` shopping export.
 
 ## Installation
@@ -29,11 +29,13 @@ Live profession leveling optimizer addon for **World of Warcraft: Forever** (Cla
 | Command | Action |
 | --- | --- |
 | `/fc` or `/forevercraft` | Toggle the Forever Craft window |
+| `/fc mini` | Toggle the compact floating Mini-HUD |
+| `/fc trainer` | Pin your next trainer waypoint & print flight/boat route |
 | `/fc scan` | Run a live AH scan while at an Auctioneer |
 | `/fc scanprof` | Run a targeted scan of only the active profession's mats |
-| `/fc sync` | Sync learned professions, live skill level, and bags |
+| `/fc sync` | Sync current tab skill (if learned) and bags without switching tabs |
 | `/fc export` | Open the `FC1` / `TSM` Import & Export popup |
-| `/fc reset` | Reset saved window and minimap button position |
+| `/fc reset` | Reset saved window, Mini-HUD & minimap button positions |
 
 ## Zero Dependencies
 Forever Craft is pure Lua 5.1 with zero bundled libraries (no Ace3 / LibDBIcon required). Optional live price integration works out of the box if `aux-addon`, `auxForever`, `Auctionator`, or `TradeSkillMaster` is enabled.

@@ -137,10 +137,6 @@ function ns.RecordInMailPurchase(itemId, qty)
   end
   ForeverCraftCharDB.inMailCounts = ForeverCraftCharDB.inMailCounts or {}
   ForeverCraftCharDB.inMailCounts[itemId] = (ForeverCraftCharDB.inMailCounts[itemId] or 0) + qty
-  if ForeverCraftCharDB.extraTopUps and ForeverCraftCharDB.extraTopUps[itemId] then
-    local rem = ForeverCraftCharDB.extraTopUps[itemId] - qty
-    ForeverCraftCharDB.extraTopUps[itemId] = (rem > 0) and rem or nil
-  end
   ns.RefreshAllViews()
 end
 
@@ -149,7 +145,25 @@ function ns.ClearInMailCounts()
     return
   end
   ForeverCraftCharDB.inMailCounts = {}
+  ForeverCraftCharDB.extraTopUps = {}
   ns.RefreshAllViews()
+end
+
+function ns.ClearManualChecks()
+  if not ForeverCraftCharDB then
+    return
+  end
+  ForeverCraftCharDB.manualChecked = {}
+  ForeverCraftCharDB.extraTopUps = {}
+  ns.RefreshAllViews()
+end
+
+function ns.HasShoppingOverrides()
+  if not ForeverCraftCharDB then
+    return false
+  end
+  return (type(ForeverCraftCharDB.manualChecked) == "table" and next(ForeverCraftCharDB.manualChecked) ~= nil)
+    or (type(ForeverCraftCharDB.extraTopUps) == "table" and next(ForeverCraftCharDB.extraTopUps) ~= nil)
 end
 
 function ns.AddExtraTopUp(itemId, qty)
@@ -213,26 +227,27 @@ function ns.SyncCharacterToWizard(isUserTriggered, allowInitialPick)
   local currentSkill, currentMax = ns.PlayerSync.GetProfessionSkill(opts.profession)
 
   -- Only pick a learned profession automatically on brand-new first-time setup
+  -- (retry on first SKILL_LINES_CHANGED if cold login fired before GetProfessions populated)
   if allowInitialPick and not ForeverCraftCharDB.initialized then
-    if not currentSkill then
-      local firstProf, firstSkill = ns.PlayerSync.GetFirstLearnedProfession()
-      if firstProf then
-        opts.profession = firstProf
-        currentSkill = firstSkill
-        local _, m = ns.PlayerSync.GetProfessionSkill(firstProf)
-        currentMax = m
-      end
+    local firstProf, firstSkill = ns.PlayerSync.GetFirstLearnedProfession()
+    if not currentSkill and firstProf then
+      opts.profession = firstProf
+      currentSkill = firstSkill
+      local _, m = ns.PlayerSync.GetProfessionSkill(firstProf)
+      currentMax = m
     end
-    ForeverCraftCharDB.initialized = true
+    if currentSkill or firstProf then
+      ForeverCraftCharDB.initialized = true
+    end
   end
 
   local matchedProf = currentSkill ~= nil
   if currentSkill and (opts.autoSkill or isUserTriggered) then
-    if currentSkill < 300 then
+    if currentSkill < opts.toSkill then
       opts.fromSkill = math.max(1, math.min(299, currentSkill))
-      if opts.toSkill <= opts.fromSkill then
-        opts.toSkill = 300
-      end
+    elseif isUserTriggered and currentSkill < 300 then
+      opts.fromSkill = math.max(1, math.min(299, currentSkill))
+      opts.toSkill = 300
     end
   end
 
@@ -348,21 +363,30 @@ function ns.OnPlayerSynced(reason)
     return
   end
 
+  if reason == "zone" then
+    -- Continent/zone changed (e.g. took a boat/portal): refresh travel routes if visible
+    ns.RefreshAllViews()
+    return
+  end
+
+  -- Complete deferred first-time profession pick if cold login had empty GetProfessions()
+  if not ForeverCraftCharDB.initialized and (reason == "skill" or reason == "tradeskill_show") then
+    ns.SyncCharacterToWizard(false, true)
+  end
+
+  if reason == "tradeskill_show" and ns.CraftCompanion and ns.CraftCompanion.SetTradeSkillOpen then
+    ns.CraftCompanion.SetTradeSkillOpen(true)
+  end
+
   if (reason == "skill" or reason == "tradeskill_show") and ns.PlayerSync then
     local liveSkill = ns.PlayerSync.GetProfessionSkill(opts.profession)
     if ns.CraftCompanion and ns.CraftCompanion.OnSkillChanged then
       ns.CraftCompanion.OnSkillChanged(opts.profession, liveSkill, reason)
     end
-    if opts.autoSkill and liveSkill and liveSkill < 300 then
+    -- Never overwrite an alt's custom toSkill (e.g. 230/250/275) to 300 on passive autoSkill updates!
+    if opts.autoSkill and liveSkill and liveSkill < opts.toSkill then
       opts.fromSkill = math.max(1, math.min(299, liveSkill))
-      if opts.toSkill <= opts.fromSkill then
-        opts.toSkill = 300
-      end
     end
-  end
-
-  if reason == "tradeskill_show" and ns.CraftCompanion and ns.CraftCompanion.OnTradeSkillShow then
-    ns.CraftCompanion.OnTradeSkillShow()
   end
 
   local needsCompute = (ns.UI and ns.UI.IsShown and ns.UI.IsShown())
@@ -474,6 +498,6 @@ if CreateFrame then
     if ns.CraftCompanion then
       safeInit("CraftCompanion", ns.CraftCompanion.Init)
     end
-    ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.1.3") .. " - click |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")
+    ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.2.0") .. " - click |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")
   end)
 end

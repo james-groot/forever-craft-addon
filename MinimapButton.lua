@@ -77,8 +77,11 @@ function MinimapButton.Init()
     isDragging = true
     self:SetScript("OnUpdate", function()
       local mx, my = Minimap:GetCenter()
-      local cx, cy = GetCursorPosition()
       local scale = Minimap:GetEffectiveScale()
+      if not mx or not my or not scale or scale == 0 then
+        return
+      end
+      local cx, cy = GetCursorPosition()
       cx, cy = cx / scale, cy / scale
       local deg = math.deg(math.atan2(cy - my, cx - mx))
       if ForeverCraftDB then
@@ -89,6 +92,11 @@ function MinimapButton.Init()
   end)
 
   button:SetScript("OnDragStop", function(self)
+    isDragging = false
+    self:SetScript("OnUpdate", nil)
+  end)
+
+  button:SetScript("OnHide", function(self)
     isDragging = false
     self:SetScript("OnUpdate", nil)
   end)

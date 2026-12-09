@@ -171,6 +171,8 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
 
   if isSameZone then
     routeText = string.format("Same zone: head to %s (%s)", trainer.zone, trainer.coords or "map pin")
+  elseif fac == "alliance" and playerMapId == 1453 and targetMapId == 1429 then
+    routeText = "Ride out of Stormwind SE to " .. trainer.zone .. (trainer.coords and (" (" .. trainer.coords .. ")") or "")
   elseif fac == "alliance" and playerMapId == 1453 and targetMapId == 1455 then
     transitHub = TRANSIT_HUBS.sw_tram
     routeText = transitHub.short .. " -> " .. trainer.zone
@@ -182,7 +184,7 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
       if playerContinent == "ek" and targetContinent == "kalimdor" then
         if playerMapId == 1434 and targetRegion == "south_kal" then
           transitHub = TRANSIT_HUBS.bootybay_ratchet
-          routeText = transitHub.short .. " -> Fly to " .. fp
+          routeText = "Take Booty Bay Boat -> Ratchet (Barrens) -> Fly to " .. fp
         elseif targetRegion == "north_kal" then
           transitHub = TRANSIT_HUBS.menethil_auberdine
           if targetMapId == 1457 then
@@ -200,14 +202,23 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
         end
       else
         -- Alliance Kalimdor -> EK
-        if playerMapId == 1457 or playerMapId == 1438 or playerMapId == 1439 or playerMapId == 1440 then
+        local departPrefix = ""
+        if playerMapId == 1457 then
+          transitHub = TRANSIT_HUBS.auberdine_menethil
+          departPrefix = "Pink portal to Rut'theran Village -> Boat to Auberdine -> Boat to Menethil Harbor"
+        elseif playerMapId == 1438 or playerMapId == 1439 or playerMapId == 1440 then
           transitHub = TRANSIT_HUBS.auberdine_menethil
         elseif targetMapId == 1434 then
           transitHub = TRANSIT_HUBS.ratchet_bootybay
         else
           transitHub = TRANSIT_HUBS.theramore_menethil
         end
-        routeText = transitHub.short .. " -> Fly to " .. fp
+        local baseTrip = (departPrefix ~= "") and departPrefix or transitHub.short
+        if targetMapId == 1434 and transitHub == TRANSIT_HUBS.ratchet_bootybay then
+          routeText = baseTrip .. " (trainer is in Booty Bay!)"
+        else
+          routeText = baseTrip .. " -> Fly to " .. fp
+        end
       end
     else
       -- Horde cross-continent
@@ -236,8 +247,7 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
         end
       end
     end
-  elseif targetContinent == "kalimdor" and playerContinent == nil and fac == "alliance" then
-    -- Fallback when player map isn't resolved yet
+  elseif playerContinent == nil and targetContinent == "kalimdor" and fac == "alliance" then
     if targetRegion == "north_kal" then
       transitHub = TRANSIT_HUBS.menethil_auberdine
       routeText = "From EK: " .. transitHub.short .. " -> " .. fp
@@ -245,6 +255,9 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
       transitHub = TRANSIT_HUBS.menethil_theramore
       routeText = "From EK: " .. transitHub.short .. " -> " .. fp
     end
+  elseif playerContinent == nil and targetContinent == "ek" and fac == "horde" then
+    transitHub = (targetRegion == "south_ek") and TRANSIT_HUBS.org_gromgol or TRANSIT_HUBS.org_undercity
+    routeText = "From Kalimdor: " .. transitHub.short .. " -> " .. fp
   else
     routeText = "Fly to " .. fp .. " -> " .. trainer.zone .. (trainer.coords and (" (" .. trainer.coords .. ")") or "")
   end
@@ -417,49 +430,121 @@ function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
     }
   end
 
+  local maxStepMinSkill = 0
+  for i = 1, #result.steps do
+    local ms = result.steps[i].recipeMinSkill or result.steps[i].fromSkill or 0
+    if ms > maxStepMinSkill then
+      maxStepMinSkill = ms
+    end
+  end
+
   local inserted = {}
   local wantApprentice = trainers and trainers.apprentice and (fromSkill == 1)
-  local wantJourneyman = trainers and trainers.journeyman and (toSkill > 75)
+  local wantJourneyman = trainers and trainers.journeyman
+    and (toSkill > 75 or maxStepMinSkill >= 50)
     and (fromSkill <= 75 or (liveMaxSkill ~= nil and liveMaxSkill < 150))
-  local wantExpert = trainers and trainers.expert and (toSkill > 150)
+  local wantExpert = trainers and trainers.expert
+    and (isQuestArtisan and (toSkill > 150) or (toSkill > 150 or maxStepMinSkill >= 125))
     and (fromSkill <= 150 or (liveMaxSkill ~= nil and liveMaxSkill < 225))
-  local wantArtisan = trainers and trainers.artisan and (toSkill > 225)
+  local wantArtisan = trainers and trainers.artisan
+    and (isQuestArtisan and (toSkill > 225) or (toSkill > 225 or maxStepMinSkill >= 200))
     and (fromSkill <= 225 or (liveMaxSkill ~= nil and liveMaxSkill < 300))
 
-  local function makeCraftPart(st, partFrom, partTo)
+  -- Lookup full recipe tuple for exact non-linear orange/yellow/green craft splitting
+  local recipeById = {}
+  local profRecipes = ns.RecipesByProfession and ns.RecipesByProfession[profession] or nil
+  if profRecipes then
+    for i = 1, #profRecipes do
+      recipeById[profRecipes[i][1]] = profRecipes[i]
+    end
+  end
+  local otRank = opts.workingOvertimeRank or 5
+
+  local function expectedCraftsOverRange(st, lo, hi)
+    local r = recipeById[st.recipeId]
+    if r and ns.Solver and ns.Solver.SkillUpStatsAtSkill then
+      local sum = 0
+      for s = lo, hi - 1 do
+        local _, mean = ns.Solver.SkillUpStatsAtSkill(r, s, otRank)
+        if mean and mean < math.huge then
+          sum = sum + mean
+        end
+      end
+      if sum > 0 then
+        return sum
+      end
+    end
+    return math.max(1, hi - lo)
+  end
+
+  local function scaleMaterials(mats, partCrafts)
+    if not mats then return nil end
+    local out = {}
+    for i = 1, #mats do
+      local m = mats[i]
+      out[i] = {
+        itemId = m.itemId,
+        name = m.name,
+        countPerCraft = m.countPerCraft,
+        totalCount = partCrafts * (m.countPerCraft or 1),
+        source = m.source,
+        unitCost = m.unitCost,
+      }
+    end
+    return out
+  end
+
+  local function makeCraftPart(st, partFrom, partTo, explicitCrafts, isFirstPart)
     if partFrom == st.fromSkill and partTo == st.toSkill then
       return st
     end
-    local totalSpan = math.max(1, st.toSkill - st.fromSkill)
-    local partSpan = math.max(1, partTo - partFrom)
-    local ratio = partSpan / totalSpan
-    local partCrafts = math.max(1, math.floor(st.crafts * ratio + 0.5))
+    local totalCrafts = math.max(1, st.crafts or 1)
+    local partCrafts = explicitCrafts or math.max(1, math.floor(totalCrafts * ((partTo - partFrom) / math.max(1, st.toSkill - st.fromSkill)) + 0.5))
+    local ratio = partCrafts / totalCrafts
+    local expPart = expectedCraftsOverRange(st, partFrom, partTo)
     return {
       fromSkill = partFrom,
       toSkill = partTo,
       recipeId = st.recipeId,
       recipeName = st.recipeName,
+      recipeMinSkill = st.recipeMinSkill,
       yellowSkill = st.yellowSkill,
       greySkill = st.greySkill,
       outputQuantity = st.outputQuantity,
+      extraCrafted = isFirstPart and (st.extraCrafted or 0) or 0,
       castTimeMs = st.castTimeMs,
       craftTimeMs = math.floor((st.craftTimeMs or 0) * ratio + 0.5),
       resultItemId = st.resultItemId,
       sourceType = st.sourceType,
       crafts = partCrafts,
-      expectedCrafts = math.floor((st.expectedCrafts or partCrafts) * ratio * 10 + 0.5) / 10,
+      expectedCrafts = math.floor(expPart * 10 + 0.5) / 10,
       craftSigma = math.floor((st.craftSigma or 0) * math.sqrt(ratio) * 10 + 0.5) / 10,
       grossCost = math.floor((st.grossCost or 0) * ratio + 0.5),
       resaleCredit = math.floor((st.resaleCredit or 0) * ratio + 0.5),
       intermediateCredit = math.floor((st.intermediateCredit or 0) * ratio + 0.5),
-      patternCost = (partFrom == st.fromSkill) and (st.patternCost or 0) or 0,
+      patternCost = isFirstPart and (st.patternCost or 0) or 0,
       netCost = math.floor((st.netCost or 0) * ratio + 0.5),
       resaleSource = st.resaleSource,
-      disenchant = st.disenchant,
-      materials = st.materials,
-      notes = (partFrom == st.fromSkill) and st.notes or {},
+      disenchant = isFirstPart and st.disenchant or nil,
+      materials = scaleMaterials(st.materials, partCrafts),
+      notes = isFirstPart and st.notes or {},
       trainer = nil,
       isMilestone = st.isMilestone,
+    }
+  end
+
+  local function splitAtCap(s, capSkill)
+    if s.crafts <= 1 then
+      return { s }
+    end
+    local exp1 = expectedCraftsOverRange(s, s.fromSkill, capSkill)
+    local exp2 = expectedCraftsOverRange(s, capSkill, s.toSkill)
+    local share1 = exp1 / math.max(0.001, exp1 + exp2)
+    local c1 = math.max(1, math.min(s.crafts - 1, math.floor(s.crafts * share1 + 0.5)))
+    local c2 = math.max(1, s.crafts - c1)
+    return {
+      makeCraftPart(s, s.fromSkill, capSkill, c1, true),
+      makeCraftPart(s, capSkill, s.toSkill, c2, false),
     }
   end
 
@@ -474,7 +559,7 @@ function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
   end
 
   -- Pre-split any crafting step that crosses a hard skill cap (75, 150, 225) when the step
-  -- started below the tier's unlock skill, so TRAIN rows ALWAYS sit at a legal skill level!
+  -- started below the tier's unlock skill, using exact non-linear expected craft proportions.
   local splitSteps = {}
   local caps = {
     { cap = 75, unlock = 50, want = wantJourneyman },
@@ -489,9 +574,13 @@ function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
         local nextQueue = {}
         for q = 1, #queue do
           local s = queue[q]
-          if s.fromSkill < c.cap and s.toSkill > c.cap and (s.fromSkill < c.unlock or c.cap == 75) then
-            nextQueue[#nextQueue + 1] = makeCraftPart(s, s.fromSkill, c.cap)
-            nextQueue[#nextQueue + 1] = makeCraftPart(s, c.cap, s.toSkill)
+          local rMin = s.recipeMinSkill or s.fromSkill
+          -- Only split at cap if this recipe didn't already require the next trainer from the start
+          if s.fromSkill < c.cap and s.toSkill > c.cap and rMin < c.unlock then
+            local parts = splitAtCap(s, c.cap)
+            for p = 1, #parts do
+              nextQueue[#nextQueue + 1] = parts[p]
+            end
           else
             nextQueue[#nextQueue + 1] = s
           end
@@ -506,20 +595,21 @@ function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
 
   for i = 1, #splitSteps do
     local st = splitSteps[i]
+    local rMin = st.recipeMinSkill or st.fromSkill
 
     if wantApprentice and not inserted.apprentice and i == 1 then
       timeline[#timeline + 1] = makeTrainerAction(trainers.apprentice, 1, 0)
       inserted.apprentice = true
     end
-    if wantJourneyman and not inserted.journeyman and (st.fromSkill >= 75 or st.toSkill > 75) then
+    if wantJourneyman and not inserted.journeyman and (rMin >= 50 or st.fromSkill >= 75 or st.toSkill > 75) then
       timeline[#timeline + 1] = makeTrainerAction(trainers.journeyman, math.max(50, math.min(75, st.fromSkill)), 75)
       inserted.journeyman = true
     end
-    if wantExpert and not inserted.expert and (st.fromSkill >= 125 or st.toSkill > 150) then
+    if wantExpert and not inserted.expert and ((not isQuestArtisan and rMin >= 125) or st.fromSkill >= 150 or st.toSkill > 150) then
       timeline[#timeline + 1] = makeTrainerAction(trainers.expert, math.max(125, math.min(150, st.fromSkill)), 150)
       inserted.expert = true
     end
-    if wantArtisan and not inserted.artisan and (st.fromSkill >= artisanGate or st.toSkill > 225) then
+    if wantArtisan and not inserted.artisan and ((not isQuestArtisan and rMin >= 200) or st.fromSkill >= 225 or st.toSkill > 225) then
       timeline[#timeline + 1] = makeTrainerAction(trainers.artisan, math.max(artisanGate, math.min(225, st.fromSkill)), 225)
       inserted.artisan = true
     end

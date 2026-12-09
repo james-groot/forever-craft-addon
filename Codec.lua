@@ -24,16 +24,18 @@ function Codec.EncodeConfig(opts)
   local deFlag = opts.includeDisenchant == true and 1 or 0
   local deRisk = VALID_DE_RISK[opts.deRisk] and opts.deRisk or "expected"
 
+  local fromSkill = math.max(1, math.min(299, math.floor(opts.fromSkill or 1)))
+  local toSkill = math.max(fromSkill + 1, math.min(300, math.floor(opts.toSkill or 300)))
   local base = string.format(
     "FC1:%s:%d:%d:%d:%d:%d:%s:%s:%d",
     opts.profession or "tailoring",
-    math.max(1, math.min(299, math.floor(opts.fromSkill or 1))),
-    math.max(2, math.min(300, math.floor(opts.toSkill or 300))),
+    fromSkill,
+    toSkill,
     math.max(0, math.min(5, math.floor(opts.workingOvertimeRank or 5))),
     opts.vendorDiscountPct == 20 and 20 or (opts.vendorDiscountPct == 10 and 10 or 0),
     opts.trainerOnly ~= false and 1 or 0,
     VALID_GREEN[opts.greenTolerance] and opts.greenTolerance or "full",
-    VALID_RISK[opts.rngRisk] and opts.rngRisk or "expected",
+    VALID_RISK[opts.rngRisk] and opts.rngRisk or "safe",
     opts.includeAhResale and 1 or 0
   )
 
@@ -89,7 +91,7 @@ function Codec.DecodeConfig(str)
     vendorDiscountPct = vendorDisc >= 20 and 20 or (vendorDisc >= 10 and 10 or 0),
     trainerOnly = trainerFlag ~= 0,
     greenTolerance = VALID_GREEN[green] and green or "full",
-    rngRisk = VALID_RISK[risk] and risk or "expected",
+    rngRisk = VALID_RISK[risk] and risk or "safe",
     includeAhResale = resaleFlag == 1,
     timeValueGoldPerHour = timeVal,
     includeDisenchant = includeDe,
@@ -101,7 +103,9 @@ function Codec.FormatTsmString(ahShoppingList)
   local parts = {}
   for i = 1, #ahShoppingList do
     local item = ahShoppingList[i]
-    if (item.toBuy or item.quantity or 0) > 0 then
+    local eff = ns.GetEffectiveShoppingItem and ns.GetEffectiveShoppingItem(item) or nil
+    local rem = eff and eff.remaining or (item.toBuy or item.quantity or 0)
+    if rem > 0 then
       parts[#parts + 1] = item.name .. "/exact"
     end
   end

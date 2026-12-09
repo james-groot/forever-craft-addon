@@ -13,6 +13,8 @@ local syncFrame = nil
 local pendingBagRefresh = false
 local bagRefreshTimer = 0
 local openProfessionSlug = nil
+local bagsInitialized = false
+local isBankOpen = false
 
 local function safeRegisterEvent(frame, eventName)
   if ns.SafeRegisterEvent then
@@ -164,9 +166,11 @@ function PlayerSync.RefreshSkills()
   end
 
   -- 4. Active open TradeSkill / Professions window (instant update during crafting!)
+  local foundAnyOpenProf = false
   if C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
     local okBase, info = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
-    if okBase and type(info) == "table" then
+    if okBase and type(info) == "table" and ((info.professionID and info.professionID > 0) or (info.professionName and info.professionName ~= "")) then
+      foundAnyOpenProf = true
       local prof = findProfession(info.professionName, info.professionID)
       if prof and info.skillLevel and info.skillLevel > 0 then
         openSlug = prof.slug
@@ -174,11 +178,14 @@ function PlayerSync.RefreshSkills()
           skill = info.skillLevel,
           maxSkill = info.maxSkillLevel or 300,
         }
+      elseif not prof then
+        openSlug = "__other__"
       end
     end
   elseif GetTradeSkillLine then
     local okTs, tsName, tsRank, tsMax = pcall(GetTradeSkillLine)
     if okTs and tsName and tsName ~= "UNKNOWN" then
+      foundAnyOpenProf = true
       local prof = findProfession(tsName, nil)
       if prof and tsRank and tsRank > 0 then
         openSlug = prof.slug
@@ -186,12 +193,14 @@ function PlayerSync.RefreshSkills()
           skill = tsRank,
           maxSkill = tsMax or 300,
         }
+      elseif not prof then
+        openSlug = "__other__"
       end
     end
   end
 
   playerSkills = updated
-  if openSlug then
+  if foundAnyOpenProf then
     openProfessionSlug = openSlug
   end
   return playerSkills
@@ -237,10 +246,52 @@ local function rebuildMergedOwned()
   mergedOwned = out
 end
 
+local function getPlayerBagIds()
+  local maxBag = (type(NUM_BAG_SLOTS) == "number" and NUM_BAG_SLOTS > 0) and NUM_BAG_SLOTS or 4
+  local ids = {}
+  for b = 0, maxBag do
+    ids[#ids + 1] = b
+  end
+  if Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag then
+    local rb = Enum.BagIndex.ReagentBag
+    if rb > maxBag then
+      ids[#ids + 1] = rb
+    end
+  end
+  return ids
+end
+
+local function getBankBagIds()
+  local ids = {}
+  local seen = {}
+  local function add(id)
+    if type(id) == "number" and not seen[id] then
+      seen[id] = true
+      ids[#ids + 1] = id
+    end
+  end
+  if Enum and Enum.BagIndex then
+    if Enum.BagIndex.Bank then add(Enum.BagIndex.Bank) end
+    for i = 1, 7 do
+      if Enum.BagIndex["BankBag_" .. i] then add(Enum.BagIndex["BankBag_" .. i]) end
+    end
+    for i = 1, 6 do
+      if Enum.BagIndex["CharacterBankTab_" .. i] then add(Enum.BagIndex["CharacterBankTab_" .. i]) end
+    end
+  end
+  if #ids == 0 then
+    local fallback = { -1, 5, 6, 7, 8, 9, 10, 11 }
+    for i = 1, #fallback do add(fallback[i]) end
+  end
+  return ids
+end
+
 function PlayerSync.RefreshBags()
   prevBagCounts = bagCounts
   local counts = {}
-  for bag = 0, 4 do
+  local bagIds = getPlayerBagIds()
+  for bIdx = 1, #bagIds do
+    local bag = bagIds[bIdx]
     local slots = getNumSlots(bag)
     for slot = 1, slots do
       local itemId, stack = getSlotItem(bag, slot)
@@ -251,8 +302,8 @@ function PlayerSync.RefreshBags()
   end
   bagCounts = counts
 
-  -- Reconcile session in-mail counts when purchased items arrive in bags
-  if ForeverCraftCharDB and type(ForeverCraftCharDB.inMailCounts) == "table" then
+  -- Reconcile session in-mail counts ONLY after initial bag snapshot & outside bank withdrawals
+  if bagsInitialized and not isBankOpen and ForeverCraftCharDB and type(ForeverCraftCharDB.inMailCounts) == "table" then
     local mail = ForeverCraftCharDB.inMailCounts
     for itemId, pendingQty in pairs(mail) do
       if pendingQty and pendingQty > 0 then
@@ -268,6 +319,7 @@ function PlayerSync.RefreshBags()
       end
     end
   end
+  bagsInitialized = true
 
   rebuildMergedOwned()
   return mergedOwned
@@ -278,8 +330,7 @@ function PlayerSync.RefreshBank()
     return
   end
   local bank = {}
-  -- Main bank container (-1) + bank bags (5..11)
-  local bankBags = { -1, 5, 6, 7, 8, 9, 10, 11 }
+  local bankBags = getBankBagIds()
   for bIdx = 1, #bankBags do
     local bag = bankBags[bIdx]
     local slots = getNumSlots(bag)
@@ -348,8 +399,8 @@ function PlayerSync.SelectTradeSkillByName(recipeName, recipeId)
     if recipeId then
       local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, recipeId)
       if okInfo and type(info) == "table" and info.learned then
-        local okOpen = pcall(C_TradeSkillUI.OpenRecipe, recipeId)
-        if okOpen then
+        local okOpen, opened = pcall(C_TradeSkillUI.OpenRecipe, recipeId)
+        if okOpen and opened then
           return true
         end
       end
@@ -361,9 +412,9 @@ function PlayerSync.SelectTradeSkillByName(recipeName, recipeId)
         for i = 1, #ids do
           local id = ids[i]
           local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, id)
-          if okInfo and type(info) == "table" and info.name and info.name:lower() == target then
-            local okOpen = pcall(C_TradeSkillUI.OpenRecipe, id)
-            if okOpen then
+          if okInfo and type(info) == "table" and info.learned and info.name and info.name:lower() == target then
+            local okOpen, opened = pcall(C_TradeSkillUI.OpenRecipe, id)
+            if okOpen and opened then
               return true
             end
           end
@@ -416,15 +467,19 @@ function PlayerSync.Init()
   safeRegisterEvent(syncFrame, "BAG_UPDATE")
   safeRegisterEvent(syncFrame, "BAG_UPDATE_DELAYED")
   safeRegisterEvent(syncFrame, "BANKFRAME_OPENED")
+  safeRegisterEvent(syncFrame, "BANKFRAME_CLOSED")
   safeRegisterEvent(syncFrame, "PLAYERBANKSLOTS_CHANGED")
   safeRegisterEvent(syncFrame, "MAIL_CLOSED")
 
-  syncFrame:SetScript("OnEvent", function(_, event)
+  syncFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "PLAYER_ENTERING_WORLD" then
+      local isFirstLoad = (arg1 == nil and arg2 == nil) or (arg1 == true) or (arg2 == true)
       PlayerSync.RefreshSkills()
       PlayerSync.RefreshBags()
-      if ns.OnPlayerSynced then
+      if isFirstLoad and ns.OnPlayerSynced then
         ns.OnPlayerSynced("init")
+      elseif ns.OnPlayerSynced then
+        ns.OnPlayerSynced("zone")
       end
     elseif event == "TRADE_SKILL_CLOSE" then
       openProfessionSlug = nil
@@ -447,12 +502,18 @@ function PlayerSync.Init()
       pendingBagRefresh = true
       bagRefreshTimer = 0.2
     elseif event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" then
+      isBankOpen = true
       PlayerSync.RefreshBank()
       if ns.OnPlayerSynced then
         ns.OnPlayerSynced("bags")
       end
+    elseif event == "BANKFRAME_CLOSED" then
+      PlayerSync.RefreshBank()
+      isBankOpen = false
+      if ns.OnPlayerSynced then
+        ns.OnPlayerSynced("bags")
+      end
     elseif event == "MAIL_CLOSED" then
-      -- Refresh bags shortly after closing mailbox so looted AH items settle
       pendingBagRefresh = true
       bagRefreshTimer = 0.25
     end
@@ -465,6 +526,9 @@ function PlayerSync.Init()
     bagRefreshTimer = bagRefreshTimer - elapsed
     if bagRefreshTimer <= 0 then
       pendingBagRefresh = false
+      if isBankOpen then
+        PlayerSync.RefreshBank()
+      end
       PlayerSync.RefreshBags()
       if ns.OnPlayerSynced then
         ns.OnPlayerSynced("bags")

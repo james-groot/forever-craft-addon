@@ -497,14 +497,20 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     local vendorSell = math_max(0, res[RES_SELL] or 0)
     if includeAhResale and res[RES_LIQUID] then
       local curve = priceLookup(res[RES_ID])
-      if curve and (curve[7] or 0) >= LIQUID_RESALE_MIN_VOL then
-        local spd = curve[8]
-        local isLiquid = (spd == nil) and ((curve[7] or 0) >= 50) or (spd >= LIQUID_RESALE_MIN_SOLD_PER_DAY)
-        if isLiquid then
-          local conservativeSale = math_min(curve[1], curve[6])
-          local netAh = math_floor(conservativeSale * AH_CUT_MULTIPLIER)
-          if netAh > vendorSell then
-            return netAh, "ah"
+      if curve then
+        local liqCurve = curve
+        if (curve[7] or 0) <= 0 and ns.DefaultPrices and ns.DefaultPrices.prices then
+          liqCurve = ns.DefaultPrices.prices[res[RES_ID]]
+        end
+        if liqCurve and (liqCurve[7] or 0) >= LIQUID_RESALE_MIN_VOL then
+          local spd = liqCurve[8]
+          local isLiquid = (spd == nil) and ((liqCurve[7] or 0) >= 50) or (spd >= LIQUID_RESALE_MIN_SOLD_PER_DAY)
+          if isLiquid then
+            local conservativeSale = math_min(curve[1], curve[6])
+            local netAh = math_floor(conservativeSale * AH_CUT_MULTIPLIER)
+            if netAh > vendorSell then
+              return netAh, "ah"
+            end
           end
         end
       end
@@ -547,22 +553,36 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       and (not visited or not visited[itemId])
       and (producer[R_SOURCE] == "trainer" or allowedPatterns[producer[R_ID]])
     then
-      local nextVisited = copySetWith(visited, itemId)
-      local craftTotal = 0
-      local valid = true
       local mats = producer[R_MATS]
-      for i = 1, #mats do
-        local subCost = quoteMaterial(mats[i][1], atSkill, estQtyMap, allowedPatterns, nextVisited)
-        if not subCost then
-          valid = false
-          break
+      local allowConversion = true
+      -- Guard high-ratio raw salvage conversions (e.g. 3x Scraps -> Light Leather, 6x Heavy -> Thick)
+      -- when direct premade stock exists and raw AH supply depth is thinner than needed (or scalar vol=0).
+      if directCost and #mats == 1 and mats[1][2] >= 3 then
+        local rawCurve = priceLookup(mats[1][1])
+        local rawVol = rawCurve and rawCurve[7] or 0
+        local neededRaw = (estQty * mats[1][2]) / math_max(1, producer[R_OUTQTY])
+        if rawVol < neededRaw then
+          allowConversion = false
         end
-        craftTotal = craftTotal + subCost * mats[i][2]
       end
-      if valid then
-        local craftUnit = round(craftTotal / producer[R_OUTQTY])
-        if not directCost or craftUnit <= directCost then
-          return craftUnit, "crafted", producer
+
+      if allowConversion then
+        local nextVisited = copySetWith(visited, itemId)
+        local craftTotal = 0
+        local valid = true
+        for i = 1, #mats do
+          local subCost = quoteMaterial(mats[i][1], atSkill, estQtyMap, allowedPatterns, nextVisited)
+          if not subCost then
+            valid = false
+            break
+          end
+          craftTotal = craftTotal + subCost * mats[i][2]
+        end
+        if valid then
+          local craftUnit = round((craftTotal + getTimePenaltyPerCraft(producer)) / producer[R_OUTQTY])
+          if not directCost or craftUnit <= directCost then
+            return craftUnit, "crafted", producer
+          end
         end
       end
     end
@@ -1128,7 +1148,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
             lastProd.extraCraftedDownstream = lastProd.extraCraftedDownstream + remainingNeed
           end
         end
-        matSource = (consumedFromEarlier > 0 and resSource ~= "vendor") and "crafted" or resSource
+        matSource = (consumedFromEarlier > 0 and consumedFromEarlier >= remainingNeed and resSource ~= "vendor") and "crafted" or resSource
         unitCost = round((consumedCost + resTotal) / totalNeeded)
       else
         unitCost = totalNeeded > 0 and round(consumedCost / totalNeeded) or 0
@@ -1271,7 +1291,12 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   local artisanTriggerSkill = isQuestArtisan and 225 or 200
   local needsJourneyman = (toSkill > 75) or (maxStepMinSkill >= 50)
   local needsExpert = (toSkill > 150) or (maxStepMinSkill >= 125)
-  local needsArtisan = isQuestArtisan and (toSkill > 225) or ((toSkill > 225) or (maxStepMinSkill >= 200))
+  local needsArtisan
+  if isQuestArtisan then
+    needsArtisan = (toSkill > 225)
+  else
+    needsArtisan = (toSkill > 225) or (maxStepMinSkill >= 200)
+  end
 
   local steps = {}
   local totalVendorSellBack = 0
@@ -1428,9 +1453,11 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       toSkill = st.toSkill,
       recipeId = r[R_ID],
       recipeName = r[R_NAME],
+      recipeMinSkill = r[R_MIN],
       yellowSkill = r[R_YELLOW],
       greySkill = r[R_GREY],
       outputQuantity = r[R_OUTQTY],
+      extraCrafted = prodInfo and prodInfo.extraCraftedDownstream or 0,
       castTimeMs = castMs,
       craftTimeMs = stepCastMs,
       resultItemId = r[R_RESULT] and r[R_RESULT][RES_ID] or nil,

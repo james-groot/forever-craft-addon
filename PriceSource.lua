@@ -267,22 +267,23 @@ function PriceSource.BuildPriceLookup()
     end
 
     -- 2. Live external AH addon bridges (Auctionator -> auxForever/aux -> TSM)
+    -- Pass vol = 0 so scalar bridges never bypass liquidity or thin-supply checks
     if not curve and hasAuctionator then
       local p = queryAuctionator(itemId)
       if p then
-        curve = CurveFromScalar(p, 50)
+        curve = CurveFromScalar(p, 0)
       end
     end
     if not curve and hasAux then
       local p = queryAux(itemId)
       if p then
-        curve = CurveFromScalar(p, 50)
+        curve = CurveFromScalar(p, 0)
       end
     end
     if not curve and hasTSM then
       local p = queryTSM(itemId)
       if p then
-        curve = CurveFromScalar(p, 50)
+        curve = CurveFromScalar(p, 0)
       end
     end
 
@@ -359,7 +360,9 @@ local function commitScannedListings()
     count = count + 1
   end
   record.itemCount = count
-  record.updatedAt = time and time() or 0
+  if updated > 0 then
+    record.updatedAt = time and time() or 0
+  end
   return updated
 end
 
@@ -508,7 +511,10 @@ function PriceSource.StartScan(professionSlug, forceTargeted)
 
   if hasModernAH() then
     -- Modern C_AuctionHouse path (WoW: Forever 1.60.1+)
-    if not forceTargeted and C_AuctionHouse.ReplicateItems then
+    local nowEpoch = time and time() or 0
+    local lastRep = ForeverCraftDB and ForeverCraftDB.lastReplicateAt or 0
+    local replicateReady = (nowEpoch - lastRep) >= 905
+    if not forceTargeted and replicateReady and C_AuctionHouse.ReplicateItems then
       scanState.active = true
       scanState.api = "modern"
       scanState.mode = "full"
@@ -518,6 +524,9 @@ function PriceSource.StartScan(professionSlug, forceTargeted)
       notifyUpdate()
       local ok = pcall(C_AuctionHouse.ReplicateItems)
       if ok then
+        if ForeverCraftDB then
+          ForeverCraftDB.lastReplicateAt = nowEpoch
+        end
         return
       end
       -- Fall through to targeted search if ReplicateItems threw or is unavailable
@@ -670,6 +679,9 @@ function PriceSource.SearchItemInAH(itemName, itemId)
 
   -- Modern WoW: Forever / Retail AuctionHouseFrame
   if hasModernAH() then
+    if AuctionHouseFrame and AuctionHouseFrame.SetDisplayMode and AuctionHouseFrameDisplayMode and AuctionHouseFrameDisplayMode.Buy then
+      pcall(AuctionHouseFrame.SetDisplayMode, AuctionHouseFrame, AuctionHouseFrameDisplayMode.Buy)
+    end
     if AuctionHouseFrame and AuctionHouseFrame.SearchBar and AuctionHouseFrame.SearchBar.SearchBox then
       local box = AuctionHouseFrame.SearchBar.SearchBox
       if box.SetText then

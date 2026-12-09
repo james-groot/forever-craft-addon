@@ -185,20 +185,17 @@ local function addOneCraftTopUp(step)
   end
 end
 
-local function tryStopExtraCraft(oldRecipeName)
-  if StopTradeSkillRepeat then
+local function trySafeStopRepeat()
+  -- Legacy Classic Era only (removed in WoW 11.0/12.0 / Forever 1.60.1).
+  -- Never call protected SpellStopCasting() from an event/timer (causes ADDON_ACTION_BLOCKED).
+  if type(StopTradeSkillRepeat) == "function" then
     pcall(StopTradeSkillRepeat)
+    return true
   end
-  local inCombat = InCombatLockdown and InCombatLockdown()
-  if not inCombat and UnitCastingInfo and SpellStopCasting then
-    local okCast, castName = pcall(UnitCastingInfo, "player")
-    if okCast and castName and oldRecipeName and castName:lower() == oldRecipeName:lower() then
-      pcall(SpellStopCasting)
-    end
-  end
+  return false
 end
 
---- Called by Core.lua on skill-up events so we can auto-stop overcrafting right at the step boundary!
+--- Called by Core.lua on skill-up events to alert immediately & stop overcrafting cleanly without taint!
 function CraftCompanion.OnSkillChanged(profession, newSkill, reason)
   if not profession or not newSkill then
     return
@@ -214,18 +211,12 @@ function CraftCompanion.OnSkillChanged(profession, newSkill, reason)
   local autoStop = not opts or opts.autoStopCraft ~= false
 
   if trackedStep and trackedStep.profession == profession and prevSkill < trackedStep.toSkill and newSkill >= trackedStep.toSkill then
-    local oldName = trackedStep.recipeName
     local nextName = trackedStep.nextRecipeName
     local targetHit = trackedStep.toSkill
+    local autoStoppedQueue = false
 
     if autoStop then
-      tryStopExtraCraft(oldName)
-      -- Also check 0.15s later in case Blizzard's repeat queue immediately started the next cast
-      if C_Timer and C_Timer.After then
-        C_Timer.After(0.15, function()
-          tryStopExtraCraft(oldName)
-        end)
-      end
+      autoStoppedQueue = trySafeStopRepeat()
     end
 
     if PlaySound and SOUNDKIT and SOUNDKIT.READY_CHECK then
@@ -234,16 +225,33 @@ function CraftCompanion.OnSkillChanged(profession, newSkill, reason)
 
     local nextHint = nextName and ("Switch to: " .. nextName) or "Route target reached!"
     alertState.kind = "stopped"
-    alertState.text = string.format("Hit %d! %s%s", targetHit, autoStop and "Stopped craft · " or "", nextHint)
+    alertState.text = string.format(
+      "Hit %d! %s%s",
+      targetHit,
+      autoStoppedQueue and "Stopped craft · " or (autoStop and "STOP CRAFTING · " or ""),
+      nextHint
+    )
     alertState.expiresAt = (GetTime and GetTime() or 0) + 14
     alertState.rescueRecipe = nil
     alertState.rescueStep = nil
+
+    if autoStop and UIErrorsFrame and UIErrorsFrame.AddMessage then
+      pcall(
+        UIErrorsFrame.AddMessage,
+        UIErrorsFrame,
+        string.format("Forever Craft: Hit %d! STOP CRAFTING — %s", targetHit, nextHint),
+        0.204,
+        0.827,
+        0.600,
+        1.0
+      )
+    end
 
     if ns.Print then
       ns.Print(string.format(
         "|cff34d399Target skill %d reached!|r %s%s",
         targetHit,
-        autoStop and "Auto-stopped crafting — " or "",
+        autoStoppedQueue and "Auto-stopped crafting — " or (autoStop and "Stop crafting — " or ""),
         nextHint
       ))
     end
@@ -470,7 +478,6 @@ local function ensureCraftBar()
   local topTxt = craftBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   applyCompactFont(topTxt, 10.5)
   topTxt:SetPoint("TOPLEFT", 10, -6)
-  topTxt:SetWidth(256)
   topTxt:SetJustifyH("LEFT")
   topTxt:SetWordWrap(false)
   craftBar.topTxt = topTxt
@@ -481,13 +488,13 @@ local function ensureCraftBar()
   end, "Hide companion bar for this session")
   closeBtn:SetPoint("TOPRIGHT", -5, -4)
 
-  local stopBtn = makeBtn(craftBar, 74, 18, "Auto-Stop", function()
+  local stopBtn = makeBtn(craftBar, 74, 18, "Stop Alert", function()
     local opts = ForeverCraftCharDB and ForeverCraftCharDB.options
     if opts then
       opts.autoStopCraft = not (opts.autoStopCraft ~= false)
       CraftCompanion.Refresh(ns.lastResult)
     end
-  end, "Automatically stop multi-craft when you reach the target skill for the next recipe")
+  end, "Alert + chime + 1-click secure Stop Cast when you hit the target skill for the next recipe")
   stopBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
   craftBar.stopBtn = stopBtn
 
@@ -511,14 +518,31 @@ local function ensureCraftBar()
   pinBtn:Hide()
   craftBar.pinBtn = pinBtn
 
+  topTxt:SetPoint("RIGHT", pinBtn, "LEFT", -6, 0)
+
   local botTxt = craftBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   applyCompactFont(botTxt, 10)
   botTxt:SetPoint("BOTTOMLEFT", 10, 6)
-  botTxt:SetWidth(374)
   botTxt:SetJustifyH("LEFT")
   botTxt:SetWordWrap(false)
   botTxt:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
   craftBar.botTxt = botTxt
+
+  -- Secure 1-click /stopcasting button (zero ADDON_ACTION_BLOCKED taint!) shown when overcraft alert triggers
+  local secureStopBtn = makeBox("Button", "ForeverCraftSecureStopBtn", craftBar, "SecureActionButtonTemplate")
+  secureStopBtn:SetSize(72, 18)
+  secureStopBtn:SetPoint("BOTTOMRIGHT", -5, 4)
+  stylePanel(secureStopBtn, C.bgEmerald, C.borderEm)
+  if secureStopBtn.SetAttribute then
+    pcall(secureStopBtn.SetAttribute, secureStopBtn, "type", "macro")
+    pcall(secureStopBtn.SetAttribute, secureStopBtn, "macrotext", "/stopcasting")
+  end
+  local secLbl = secureStopBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  applyCompactFont(secLbl, 10)
+  secLbl:SetPoint("CENTER", 0, 0)
+  secLbl:SetText("|cff34d399Stop Cast|r")
+  secureStopBtn:Hide()
+  craftBar.secureStopBtn = secureStopBtn
 
   local rescueBtn = makeBtn(craftBar, 64, 18, "+1 to AH", function()
     local a = craftBar._alert
@@ -533,6 +557,8 @@ local function ensureCraftBar()
   rescueBtn:SetStyle(C.bgWarn, C.borderAu, C.gold)
   rescueBtn:Hide()
   craftBar.rescueBtn = rescueBtn
+
+  botTxt:SetPoint("RIGHT", secureStopBtn, "LEFT", -6, 0)
 
   craftBar:Hide()
   return craftBar
@@ -755,21 +781,36 @@ function CraftCompanion.Refresh(result)
       if activeAlert.kind == "stopped" then
         bar.botTxt:SetText("|cff34d399" .. activeAlert.text .. "|r")
         bar.rescueBtn:Hide()
+        if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
+          bar.secureStopBtn:Show()
+        end
       elseif activeAlert.kind == "rescue_bag" then
         bar.botTxt:SetText("|cfff2c95c" .. activeAlert.text .. "|r")
         bar.rescueBtn.label:SetText("Select")
         bar.rescueBtn:Show()
+        if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
+          bar.secureStopBtn:Hide()
+        end
       else
         bar.botTxt:SetText("|cfff2c95c" .. activeAlert.text .. "|r")
         bar.rescueBtn.label:SetText("+1 to AH")
         bar.rescueBtn:Show()
+        if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
+          bar.secureStopBtn:Hide()
+        end
       end
     elseif nextStep then
       bar.botTxt:SetText(string.format("Next: %d->%d %s", nextStep.fromSkill, nextStep.toSkill, nextStep.recipeName))
       bar.rescueBtn:Hide()
+      if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
+        bar.secureStopBtn:Hide()
+      end
     else
-      bar.botTxt:SetText("Final step — auto-stop will alert you on ding.")
+      bar.botTxt:SetText("Final step — chime & alert will trigger on ding.")
       bar.rescueBtn:Hide()
+      if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
+        bar.secureStopBtn:Hide()
+      end
     end
 
     bar:Show()

@@ -7,10 +7,12 @@ ns.PlayerSync = PlayerSync
 
 local playerSkills = {} -- [professionSlug] = { skill = number, maxSkill = number }
 local bagCounts = {} -- [itemId] = count (live bags 0..4)
+local prevBagCounts = {} -- snapshot before last refresh for in-mail delta reconciliation
 local mergedOwned = {} -- [itemId] = bags + cached bank
 local syncFrame = nil
 local pendingBagRefresh = false
 local bagRefreshTimer = 0
+local openProfessionSlug = nil
 
 local function safeRegisterEvent(frame, eventName)
   if ns.SafeRegisterEvent then
@@ -35,7 +37,19 @@ local function findProfession(name, skillLineId)
     end
   end
   if name and ns.PROFESSION_BY_NAME then
-    return ns.PROFESSION_BY_NAME[name]
+    local exact = ns.PROFESSION_BY_NAME[name]
+    if exact then
+      return exact
+    end
+    local lower = name:lower()
+    if ns.PROFESSIONS then
+      for i = 1, #ns.PROFESSIONS do
+        local p = ns.PROFESSIONS[i]
+        if p.name:lower() == lower or p.slug == lower then
+          return p
+        end
+      end
+    end
   end
   return nil
 end
@@ -86,6 +100,7 @@ end
 
 function PlayerSync.RefreshSkills()
   local updated = {}
+  local openSlug = nil
 
   -- 1. Modern WoW: Forever 1.60.1+ / Retail API: GetProfessions() + GetProfessionInfo()
   if GetProfessions and GetProfessionInfo then
@@ -98,9 +113,9 @@ function PlayerSync.RefreshSkills()
           local okInfo, name, _, skillLevel, maxSkillLevel, _, _, skillLine = pcall(GetProfessionInfo, idx)
           if okInfo then
             local prof = findProfession(name, skillLine)
-            if prof then
+            if prof and (skillLevel or 0) > 0 then
               updated[prof.slug] = {
-                skill = skillLevel or 1,
+                skill = skillLevel,
                 maxSkill = maxSkillLevel or 75,
               }
             end
@@ -110,17 +125,36 @@ function PlayerSync.RefreshSkills()
     end
   end
 
-  -- 2. Legacy Classic Era fallback: GetNumSkillLines() + GetSkillLineInfo()
+  -- 2. Modern C_TradeSkillUI skill line enumeration (catches secondary/expanded lines)
+  if C_TradeSkillUI and C_TradeSkillUI.GetAllProfessionTradeSkillLines and C_TradeSkillUI.GetProfessionInfoBySkillLineID then
+    local okLines, lineIds = pcall(C_TradeSkillUI.GetAllProfessionTradeSkillLines)
+    if okLines and type(lineIds) == "table" then
+      for i = 1, #lineIds do
+        local okP, info = pcall(C_TradeSkillUI.GetProfessionInfoBySkillLineID, lineIds[i])
+        if okP and type(info) == "table" and info.skillLevel and info.skillLevel > 0 then
+          local prof = findProfession(info.professionName, info.professionID or lineIds[i])
+          if prof and not updated[prof.slug] then
+            updated[prof.slug] = {
+              skill = info.skillLevel,
+              maxSkill = info.maxSkillLevel or 75,
+            }
+          end
+        end
+      end
+    end
+  end
+
+  -- 3. Legacy Classic Era fallback: GetNumSkillLines() + GetSkillLineInfo()
   if GetNumSkillLines and GetSkillLineInfo then
     local okNum, num = pcall(GetNumSkillLines)
     if okNum and type(num) == "number" then
       for i = 1, num do
         local okLine, name, isHeader, _, skillRank, _, _, skillMaxRank = pcall(GetSkillLineInfo, i)
-        if okLine and name and not isHeader then
+        if okLine and name and not isHeader and skillRank and skillRank > 0 then
           local prof = findProfession(name, nil)
           if prof and not updated[prof.slug] then
             updated[prof.slug] = {
-              skill = skillRank or 1,
+              skill = skillRank,
               maxSkill = skillMaxRank or 75,
             }
           end
@@ -129,12 +163,13 @@ function PlayerSync.RefreshSkills()
     end
   end
 
-  -- 3. Active open TradeSkill / Professions window (instant update during crafting!)
+  -- 4. Active open TradeSkill / Professions window (instant update during crafting!)
   if C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
     local okBase, info = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
     if okBase and type(info) == "table" then
       local prof = findProfession(info.professionName, info.professionID)
       if prof and info.skillLevel and info.skillLevel > 0 then
+        openSlug = prof.slug
         updated[prof.slug] = {
           skill = info.skillLevel,
           maxSkill = info.maxSkillLevel or 300,
@@ -145,7 +180,8 @@ function PlayerSync.RefreshSkills()
     local okTs, tsName, tsRank, tsMax = pcall(GetTradeSkillLine)
     if okTs and tsName and tsName ~= "UNKNOWN" then
       local prof = findProfession(tsName, nil)
-      if prof and tsRank then
+      if prof and tsRank and tsRank > 0 then
+        openSlug = prof.slug
         updated[prof.slug] = {
           skill = tsRank,
           maxSkill = tsMax or 300,
@@ -155,7 +191,14 @@ function PlayerSync.RefreshSkills()
   end
 
   playerSkills = updated
+  if openSlug then
+    openProfessionSlug = openSlug
+  end
   return playerSkills
+end
+
+function PlayerSync.GetOpenProfessionSlug()
+  return openProfessionSlug
 end
 
 function PlayerSync.GetProfessionSkill(slug)
@@ -195,6 +238,7 @@ local function rebuildMergedOwned()
 end
 
 function PlayerSync.RefreshBags()
+  prevBagCounts = bagCounts
   local counts = {}
   for bag = 0, 4 do
     local slots = getNumSlots(bag)
@@ -206,6 +250,25 @@ function PlayerSync.RefreshBags()
     end
   end
   bagCounts = counts
+
+  -- Reconcile session in-mail counts when purchased items arrive in bags
+  if ForeverCraftCharDB and type(ForeverCraftCharDB.inMailCounts) == "table" then
+    local mail = ForeverCraftCharDB.inMailCounts
+    for itemId, pendingQty in pairs(mail) do
+      if pendingQty and pendingQty > 0 then
+        local gained = (bagCounts[itemId] or 0) - (prevBagCounts[itemId] or 0)
+        if gained > 0 then
+          local rem = pendingQty - gained
+          if rem <= 0 then
+            mail[itemId] = nil
+          else
+            mail[itemId] = rem
+          end
+        end
+      end
+    end
+  end
+
   rebuildMergedOwned()
   return mergedOwned
 end
@@ -231,8 +294,47 @@ function PlayerSync.RefreshBank()
   rebuildMergedOwned()
 end
 
+function PlayerSync.GetBagCounts()
+  return bagCounts
+end
+
 function PlayerSync.GetOwnedCounts()
   return mergedOwned
+end
+
+--- Compute how many crafts of a recipe (list of { itemId, countPerCraft } or { id, cnt }) are craftable from live bags right now.
+function PlayerSync.GetCraftableFromBags(mats)
+  if not mats or #mats == 0 then
+    return 0
+  end
+  local maxCrafts = math.huge
+  for i = 1, #mats do
+    local m = mats[i]
+    local itemId = m.itemId or m[1]
+    local perCraft = m.countPerCraft or m[2] or 1
+    if perCraft > 0 then
+      local have = bagCounts[itemId] or 0
+      local possible = math.floor(have / perCraft)
+      if possible < maxCrafts then
+        maxCrafts = possible
+      end
+    end
+  end
+  return (maxCrafts == math.huge) and 0 or maxCrafts
+end
+
+--- Check if a recipe is known in the open TradeSkill window (best-effort; returns nil if unknown/window closed).
+function PlayerSync.IsRecipeKnown(recipeId)
+  if not recipeId then
+    return nil
+  end
+  if C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo then
+    local ok, info = pcall(C_TradeSkillUI.GetRecipeInfo, recipeId)
+    if ok and type(info) == "table" then
+      return info.learned == true
+    end
+  end
+  return nil
 end
 
 --- Select a recipe in the open Blizzard Professions / TradeSkill window so the player can click Craft immediately.
@@ -305,7 +407,9 @@ function PlayerSync.Init()
   syncFrame = CreateFrame("Frame")
   safeRegisterEvent(syncFrame, "PLAYER_ENTERING_WORLD")
   safeRegisterEvent(syncFrame, "SKILL_LINES_CHANGED")
+  safeRegisterEvent(syncFrame, "CHAT_MSG_SKILL")
   safeRegisterEvent(syncFrame, "TRADE_SKILL_SHOW")
+  safeRegisterEvent(syncFrame, "TRADE_SKILL_CLOSE")
   safeRegisterEvent(syncFrame, "TRADE_SKILL_UPDATE")
   safeRegisterEvent(syncFrame, "TRADE_SKILL_DATA_SOURCE_CHANGED")
   safeRegisterEvent(syncFrame, "TRADE_SKILL_LIST_UPDATE")
@@ -313,6 +417,7 @@ function PlayerSync.Init()
   safeRegisterEvent(syncFrame, "BAG_UPDATE_DELAYED")
   safeRegisterEvent(syncFrame, "BANKFRAME_OPENED")
   safeRegisterEvent(syncFrame, "PLAYERBANKSLOTS_CHANGED")
+  safeRegisterEvent(syncFrame, "MAIL_CLOSED")
 
   syncFrame:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_ENTERING_WORLD" then
@@ -321,8 +426,14 @@ function PlayerSync.Init()
       if ns.OnPlayerSynced then
         ns.OnPlayerSynced("init")
       end
+    elseif event == "TRADE_SKILL_CLOSE" then
+      openProfessionSlug = nil
+      if ns.CraftCompanion and ns.CraftCompanion.OnTradeSkillClosed then
+        ns.CraftCompanion.OnTradeSkillClosed()
+      end
     elseif
       event == "SKILL_LINES_CHANGED"
+      or event == "CHAT_MSG_SKILL"
       or event == "TRADE_SKILL_SHOW"
       or event == "TRADE_SKILL_UPDATE"
       or event == "TRADE_SKILL_DATA_SOURCE_CHANGED"
@@ -330,16 +441,20 @@ function PlayerSync.Init()
     then
       PlayerSync.RefreshSkills()
       if ns.OnPlayerSynced then
-        ns.OnPlayerSynced("skill")
+        ns.OnPlayerSynced(event == "TRADE_SKILL_SHOW" and "tradeskill_show" or "skill")
       end
     elseif event == "BAG_UPDATE" or event == "BAG_UPDATE_DELAYED" then
       pendingBagRefresh = true
-      bagRefreshTimer = 0.25
+      bagRefreshTimer = 0.2
     elseif event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" then
       PlayerSync.RefreshBank()
       if ns.OnPlayerSynced then
         ns.OnPlayerSynced("bags")
       end
+    elseif event == "MAIL_CLOSED" then
+      -- Refresh bags shortly after closing mailbox so looted AH items settle
+      pendingBagRefresh = true
+      bagRefreshTimer = 0.25
     end
   end)
 

@@ -1,4 +1,5 @@
--- Core.lua — Forever Craft lifecycle, SavedVariables defaults, event orchestration & slash commands
+-- Core.lua — Forever Craft lifecycle, SavedVariables persistence, shopping state,
+-- event orchestration, and slash commands.
 local addonName, ns = ...
 
 local DEFAULT_OPTIONS = {
@@ -16,6 +17,8 @@ local DEFAULT_OPTIONS = {
   deRisk = "expected",
   useBags = true,
   autoSkill = true,
+  autoStopCraft = true,
+  hideDoneShop = false,
 }
 
 function ns.Print(msg)
@@ -49,8 +52,12 @@ local function initSavedVariables()
   if type(ForeverCraftCharDB) ~= "table" then
     ForeverCraftCharDB = {}
   end
+  local hadExistingOptions = type(ForeverCraftCharDB.options) == "table" and ForeverCraftCharDB.options.profession ~= nil
   if type(ForeverCraftCharDB.options) ~= "table" then
     ForeverCraftCharDB.options = {}
+  end
+  if hadExistingOptions and ForeverCraftCharDB.initialized == nil then
+    ForeverCraftCharDB.initialized = true
   end
   for k, v in pairs(DEFAULT_OPTIONS) do
     if ForeverCraftCharDB.options[k] == nil then
@@ -60,27 +67,167 @@ local function initSavedVariables()
   if type(ForeverCraftCharDB.bankCounts) ~= "table" then
     ForeverCraftCharDB.bankCounts = {}
   end
+  if type(ForeverCraftCharDB.manualChecked) ~= "table" then
+    ForeverCraftCharDB.manualChecked = {}
+  end
+  if type(ForeverCraftCharDB.inMailCounts) ~= "table" then
+    ForeverCraftCharDB.inMailCounts = {}
+  end
+  if type(ForeverCraftCharDB.extraTopUps) ~= "table" then
+    ForeverCraftCharDB.extraTopUps = {}
+  end
 end
 
-function ns.SyncCharacterToWizard(switchToLearnedProf)
-  if not ns.PlayerSync or not ForeverCraftCharDB then
+--- Unified shopping item status combining bags+bank, session AH purchases in mail,
+--- manual check-offs, and any bad-RNG top-up quantities.
+function ns.GetEffectiveShoppingItem(item)
+  if not item then
+    return nil
+  end
+  local opts = ForeverCraftCharDB and ForeverCraftCharDB.options
+  local useBags = opts and opts.useBags ~= false
+  local manualMap = ForeverCraftCharDB and ForeverCraftCharDB.manualChecked or {}
+  local mailMap = ForeverCraftCharDB and ForeverCraftCharDB.inMailCounts or {}
+  local topUpMap = ForeverCraftCharDB and ForeverCraftCharDB.extraTopUps or {}
+
+  local owned = item.owned or 0
+  local inMail = mailMap[item.itemId] or 0
+  local extraQty = topUpMap[item.itemId] or 0
+  local needed = (item.quantity or 0) + extraQty
+  local have = (useBags and owned or 0) + inMail
+  local isManual = manualMap[item.itemId] == true
+  local remaining = isManual and 0 or math.max(0, needed - have)
+  local isDone = isManual or (remaining <= 0)
+  local remainingCost = (item.unitPrice or 0) * remaining
+
+  return {
+    itemId = item.itemId,
+    name = item.name,
+    source = item.source,
+    unitPrice = item.unitPrice or 0,
+    isPattern = item.isPattern,
+    owned = owned,
+    inMail = inMail,
+    extraQty = extraQty,
+    needed = needed,
+    have = have,
+    remaining = remaining,
+    isManual = isManual,
+    isDone = isDone,
+    remainingCost = remainingCost,
+  }
+end
+
+function ns.ToggleManualCheck(itemId)
+  if not ForeverCraftCharDB or not itemId then
     return
+  end
+  ForeverCraftCharDB.manualChecked = ForeverCraftCharDB.manualChecked or {}
+  if ForeverCraftCharDB.manualChecked[itemId] then
+    ForeverCraftCharDB.manualChecked[itemId] = nil
+  else
+    ForeverCraftCharDB.manualChecked[itemId] = true
+  end
+  ns.RefreshAllViews()
+end
+
+function ns.RecordInMailPurchase(itemId, qty)
+  if not ForeverCraftCharDB or not itemId or not qty or qty <= 0 then
+    return
+  end
+  ForeverCraftCharDB.inMailCounts = ForeverCraftCharDB.inMailCounts or {}
+  ForeverCraftCharDB.inMailCounts[itemId] = (ForeverCraftCharDB.inMailCounts[itemId] or 0) + qty
+  if ForeverCraftCharDB.extraTopUps and ForeverCraftCharDB.extraTopUps[itemId] then
+    local rem = ForeverCraftCharDB.extraTopUps[itemId] - qty
+    ForeverCraftCharDB.extraTopUps[itemId] = (rem > 0) and rem or nil
+  end
+  ns.RefreshAllViews()
+end
+
+function ns.ClearInMailCounts()
+  if not ForeverCraftCharDB then
+    return
+  end
+  ForeverCraftCharDB.inMailCounts = {}
+  ns.RefreshAllViews()
+end
+
+function ns.AddExtraTopUp(itemId, qty)
+  if not ForeverCraftCharDB or not itemId or not qty or qty <= 0 then
+    return
+  end
+  ForeverCraftCharDB.extraTopUps = ForeverCraftCharDB.extraTopUps or {}
+  ForeverCraftCharDB.extraTopUps[itemId] = (ForeverCraftCharDB.extraTopUps[itemId] or 0) + qty
+  if ForeverCraftCharDB.manualChecked then
+    ForeverCraftCharDB.manualChecked[itemId] = nil
+  end
+  ns.RefreshAllViews()
+end
+
+function ns.ClearExtraTopUps()
+  if not ForeverCraftCharDB then
+    return
+  end
+  ForeverCraftCharDB.extraTopUps = {}
+  ns.RefreshAllViews()
+end
+
+local function formatLearnedSummary()
+  if not ns.PlayerSync or not ns.PROFESSIONS then
+    return ""
+  end
+  local learned = ns.PlayerSync.GetLearnedProfessions()
+  local parts = {}
+  for i = 1, #ns.PROFESSIONS do
+    local p = ns.PROFESSIONS[i]
+    local rec = learned[p.slug]
+    if rec then
+      parts[#parts + 1] = string.format("%s %d/%d", p.name, rec.skill, rec.maxSkill)
+    end
+  end
+  return table.concat(parts, ", ")
+end
+
+local function countOwnedEntries()
+  if not ns.PlayerSync then
+    return 0
+  end
+  local owned = ns.PlayerSync.GetOwnedCounts()
+  local n = 0
+  for _ in pairs(owned) do
+    n = n + 1
+  end
+  return n
+end
+
+--- Sync character skills, bags, and faction.
+--- Never hijacks the user's selected profession tab — only auto-picks a profession on first-time init.
+function ns.SyncCharacterToWizard(isUserTriggered, allowInitialPick)
+  if not ns.PlayerSync or not ForeverCraftCharDB then
+    return nil
   end
   ns.PlayerSync.RefreshSkills()
   ns.PlayerSync.RefreshBags()
 
   local opts = ForeverCraftCharDB.options
-  local currentSkill = ns.PlayerSync.GetProfessionSkill(opts.profession)
+  local currentSkill, currentMax = ns.PlayerSync.GetProfessionSkill(opts.profession)
 
-  if switchToLearnedProf and not currentSkill then
-    local firstProf, firstSkill = ns.PlayerSync.GetFirstLearnedProfession()
-    if firstProf then
-      opts.profession = firstProf
-      currentSkill = firstSkill
+  -- Only pick a learned profession automatically on brand-new first-time setup
+  if allowInitialPick and not ForeverCraftCharDB.initialized then
+    if not currentSkill then
+      local firstProf, firstSkill = ns.PlayerSync.GetFirstLearnedProfession()
+      if firstProf then
+        opts.profession = firstProf
+        currentSkill = firstSkill
+        local _, m = ns.PlayerSync.GetProfessionSkill(firstProf)
+        currentMax = m
+      end
     end
+    ForeverCraftCharDB.initialized = true
   end
 
-  if currentSkill and (opts.autoSkill or switchToLearnedProf) then
+  local matchedProf = currentSkill ~= nil
+  if currentSkill and (opts.autoSkill or isUserTriggered) then
     if currentSkill < 300 then
       opts.fromSkill = math.max(1, math.min(299, currentSkill))
       if opts.toSkill <= opts.fromSkill then
@@ -90,6 +237,64 @@ function ns.SyncCharacterToWizard(switchToLearnedProf)
   end
 
   ns.RecomputeAndRender()
+
+  local pMeta = ns.PROFESSION_MAP and ns.PROFESSION_MAP[opts.profession]
+  local pName = pMeta and pMeta.name or opts.profession
+  local matCount = countOwnedEntries()
+  local learnedSummary = formatLearnedSummary()
+  local faction = ns.PlayerSync.GetPlayerFaction()
+  local factionLbl = (faction == "horde") and "Horde" or "Alliance"
+
+  if isUserTriggered then
+    if matchedProf then
+      ns.Print(string.format(
+        "Synced |cff34d399%s (%d/%d)|r · %d item stacks in bags/bank (%s).",
+        pName,
+        currentSkill,
+        currentMax or 300,
+        matCount,
+        factionLbl
+      ))
+    elseif learnedSummary ~= "" then
+      ns.Print(string.format(
+        "|cfff2c95c%s|r not learned on this character — kept tab & synced %d bag/bank items. (Learned: %s)",
+        pName,
+        matCount,
+        learnedSummary
+      ))
+    else
+      ns.Print(string.format(
+        "No crafting professions detected on this character — synced %d bag/bank items (%s).",
+        matCount,
+        factionLbl
+      ))
+    end
+  end
+
+  return {
+    matchedProf = matchedProf,
+    profName = pName,
+    skill = currentSkill,
+    maxSkill = currentMax,
+    matCount = matCount,
+    learnedSummary = learnedSummary,
+  }
+end
+
+function ns.RefreshAllViews()
+  local result = ns.lastResult
+  if not result then
+    return
+  end
+  if ns.UI and ns.UI.IsShown and ns.UI.IsShown() then
+    ns.UI.Render(result)
+  end
+  if ns.AHDrawer and ns.AHDrawer.Refresh then
+    ns.AHDrawer.Refresh(result)
+  end
+  if ns.CraftCompanion and ns.CraftCompanion.Refresh then
+    ns.CraftCompanion.Refresh(result)
+  end
 end
 
 function ns.RecomputeAndRender()
@@ -121,9 +326,7 @@ function ns.RecomputeAndRender()
   local result = ns.Solver.OptimizeRoute(priceLookup, sourceKind, solverOpts, owned)
   ns.lastResult = result
 
-  if ns.UI and ns.UI.IsShown() then
-    ns.UI.Render(result)
-  end
+  ns.RefreshAllViews()
 end
 
 function ns.OnPricesUpdated()
@@ -135,20 +338,39 @@ function ns.OnPlayerSynced(reason)
     return
   end
   local opts = ForeverCraftCharDB.options
+
   if reason == "init" then
-    ns.SyncCharacterToWizard(true)
+    ns.SyncCharacterToWizard(false, true)
+    -- Restore Mini-HUD if the player left it open last session
+    if ForeverCraftCharDB.miniShown and ns.CraftCompanion and ns.CraftCompanion.ShowMini then
+      ns.CraftCompanion.ShowMini()
+    end
     return
   end
-  if reason == "skill" and opts.autoSkill and ns.PlayerSync then
+
+  if (reason == "skill" or reason == "tradeskill_show") and ns.PlayerSync then
     local liveSkill = ns.PlayerSync.GetProfessionSkill(opts.profession)
-    if liveSkill and liveSkill < 300 then
+    if ns.CraftCompanion and ns.CraftCompanion.OnSkillChanged then
+      ns.CraftCompanion.OnSkillChanged(opts.profession, liveSkill, reason)
+    end
+    if opts.autoSkill and liveSkill and liveSkill < 300 then
       opts.fromSkill = math.max(1, math.min(299, liveSkill))
       if opts.toSkill <= opts.fromSkill then
         opts.toSkill = 300
       end
     end
   end
-  if ns.UI and ns.UI.IsShown() then
+
+  if reason == "tradeskill_show" and ns.CraftCompanion and ns.CraftCompanion.OnTradeSkillShow then
+    ns.CraftCompanion.OnTradeSkillShow()
+  end
+
+  local needsCompute = (ns.UI and ns.UI.IsShown and ns.UI.IsShown())
+    or (ns.AHDrawer and ns.AHDrawer.IsActive and ns.AHDrawer.IsActive())
+    or (ns.CraftCompanion and ns.CraftCompanion.IsActive and ns.CraftCompanion.IsActive())
+    or (reason == "skill" or reason == "tradeskill_show")
+
+  if needsCompute then
     ns.RecomputeAndRender()
   end
 end
@@ -165,15 +387,34 @@ local function registerSlashCommands()
       local opts = ForeverCraftCharDB and ForeverCraftCharDB.options
       ns.PriceSource.StartScan(opts and opts.profession or "tailoring", true)
     elseif cmd == "sync" then
-      ns.SyncCharacterToWizard(true)
+      ns.SyncCharacterToWizard(true, false)
       ns.UI.Show()
-      ns.Print("Synced character professions, skill level, and bags.")
+    elseif cmd == "mini" then
+      if ns.CraftCompanion and ns.CraftCompanion.ToggleMini then
+        ns.CraftCompanion.ToggleMini()
+      end
+    elseif cmd == "trainer" or cmd == "pin" then
+      if not ns.lastResult then
+        ns.RecomputeAndRender()
+      end
+      if ns.Waypoints and ns.lastResult then
+        local opts = ForeverCraftCharDB and ForeverCraftCharDB.options
+        local liveSkill = ns.PlayerSync and opts and ns.PlayerSync.GetProfessionSkill(opts.profession)
+        local tr = ns.Waypoints.GetNextTrainer(ns.lastResult, liveSkill)
+        if tr then
+          local fac = ns.PlayerSync and ns.PlayerSync.GetPlayerFaction() or "alliance"
+          ns.Waypoints.PinTrainer(tr, fac, IsShiftKeyDown and IsShiftKeyDown())
+        else
+          ns.Print("No upcoming trainer milestone in your current route.")
+        end
+      end
     elseif cmd == "export" or cmd == "import" then
       ns.UI.Show()
       ns.UI.OpenModal("config")
     elseif cmd == "reset" then
       if ForeverCraftDB then
         ForeverCraftDB.framePos = nil
+        ForeverCraftDB.miniPos = nil
         ForeverCraftDB.minimapAngle = 220
       end
       if ns.MinimapButton and ns.MinimapButton.UpdatePosition then
@@ -182,9 +423,12 @@ local function registerSlashCommands()
       if ns.UI and ns.UI.ResetPosition then
         ns.UI.ResetPosition()
       end
-      ns.Print("Window & minimap button position reset.")
+      if ns.CraftCompanion and ns.CraftCompanion.ResetMiniPosition then
+        ns.CraftCompanion.ResetMiniPosition()
+      end
+      ns.Print("Window, Mini-HUD & minimap button positions reset.")
     elseif cmd == "help" then
-      ns.Print("Commands: /fc (toggle), /fc scan (live AH scan), /fc scanprof (targeted mat scan), /fc sync, /fc export, /fc reset")
+      ns.Print("Commands: /fc (toggle), /fc mini (toggle Mini-HUD), /fc trainer (pin next trainer), /fc scan (AH scan), /fc sync, /fc export, /fc reset")
     else
       ns.UI.Toggle()
     end
@@ -221,6 +465,12 @@ if CreateFrame then
     if ns.PlayerSync then
       safeInit("PlayerSync", ns.PlayerSync.Init)
     end
-    ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.0.1") .. " - click the |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")
+    if ns.AHDrawer then
+      safeInit("AHDrawer", ns.AHDrawer.Init)
+    end
+    if ns.CraftCompanion then
+      safeInit("CraftCompanion", ns.CraftCompanion.Init)
+    end
+    ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.1.0") .. " - click |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")
   end)
 end

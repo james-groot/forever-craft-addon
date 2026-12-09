@@ -1,18 +1,15 @@
 ## Interface: 16001, 11508, 11507, 11506
 ## Title: |cfff2c95cForever Craft|r
-## Notes: Live profession leveling guide for WoW: Forever - cheapest routes, AH Buy List, 1-click vendor mats, trainer map pins, mini-HUD, and step alerts.
+## Notes: Open-source profession leveling engine for WoW: Forever - live AH scanner, route locking, cashflow phasing, merchant buy/sell, bank & mail helpers, and trainer pins. Requires a ForeverCraft Data Pack.
 ## Author: Forever Craft
-## Version: 1.3.0
+## Version: 1.4.0
 ## Category: Professions
 ## IconTexture: Interface\Icons\INV_Misc_Book_09
 ## SavedVariables: ForeverCraftDB
 ## SavedVariablesPerCharacter: ForeverCraftCharDB
-## OptionalDeps: auxForever, aux-addon, Auctionator, TradeSkillMaster, TomTom
+## OptionalDeps: ForeverCraft_Data, auxForever, aux-addon, Auctionator, TradeSkillMaster, TomTom
 
-Data_Meta.lua
-Data_Items.lua
-Data_Recipes.lua
-Data_Prices.lua
+Engine.lua
 Pricing.lua
 Solver.lua
 Codec.lua

@@ -1,5 +1,6 @@
 -- Waypoints.lua — Trainer map pins (native Blizzard UiMapPoint + SuperTrack + TomTom)
 -- and faction-aware flight path / boat / zeppelin / tram travel routing for WoW: Forever.
+-- Route & transit coordinates are supplied dynamically by the registered Data Pack (Data_Routes.lua).
 local _, ns = ...
 
 local Waypoints = {}
@@ -8,102 +9,13 @@ ns.Waypoints = Waypoints
 local CONTINENT_EK = 1415
 local CONTINENT_KAL = 1414
 
--- Exact Classic / WoW: Forever UiMapIDs, continents, regions & nearest Flight Masters per trainer zone
-local ZONE_ROUTING = {
-  ["Stormwind Mage Quarter"] = { mapId = 1453, continent = "ek", region = "south_ek", fpA = "Stormwind", fpH = "Stormwind" },
-  ["Stormwind Old Town"] = { mapId = 1453, continent = "ek", region = "south_ek", fpA = "Stormwind", fpH = "Stormwind" },
-  ["Stormwind Trade District"] = { mapId = 1453, continent = "ek", region = "south_ek", fpA = "Stormwind", fpH = "Stormwind" },
-  ["Stormwind Cathedral Square"] = { mapId = 1453, continent = "ek", region = "south_ek", fpA = "Stormwind", fpH = "Stormwind" },
-  ["Ironforge Great Forge"] = { mapId = 1455, continent = "ek", region = "mid_ek", fpA = "Ironforge", fpH = "Ironforge" },
-  ["Ironforge Tinker Town"] = { mapId = 1455, continent = "ek", region = "mid_ek", fpA = "Ironforge", fpH = "Ironforge" },
-  ["Darnassus Craftsmen's Terrace"] = { mapId = 1457, continent = "kalimdor", region = "north_kal", fpA = "Rut'theran Village (Darnassus)", fpH = "Darnassus" },
-  ["Orgrimmar, The Drag"] = { mapId = 1454, continent = "kalimdor", region = "mid_kal", fpA = "Orgrimmar", fpH = "Orgrimmar" },
-  ["Orgrimmar Valley of Honor"] = { mapId = 1454, continent = "kalimdor", region = "mid_kal", fpA = "Orgrimmar", fpH = "Orgrimmar" },
-  ["Orgrimmar Valley of Spirits"] = { mapId = 1454, continent = "kalimdor", region = "mid_kal", fpA = "Orgrimmar", fpH = "Orgrimmar" },
-  ["Undercity Magic Quarter"] = { mapId = 1458, continent = "ek", region = "north_ek", fpA = "Undercity", fpH = "Undercity" },
-  ["Undercity Apothecarium"] = { mapId = 1458, continent = "ek", region = "north_ek", fpA = "Undercity", fpH = "Undercity" },
-  ["Thunder Bluff"] = { mapId = 1456, continent = "kalimdor", region = "mid_kal", fpA = "Thunder Bluff", fpH = "Thunder Bluff" },
-  ["Theramore Isle, Dustwallow Marsh"] = { mapId = 1445, continent = "kalimdor", region = "south_kal", fpA = "Theramore Isle", fpH = "Brackenwall Village" },
-  ["Brackenwall Village, Dustwallow Marsh"] = { mapId = 1445, continent = "kalimdor", region = "south_kal", fpA = "Theramore Isle", fpH = "Brackenwall Village" },
-  ["Tarren Mill, Hillsbrad Foothills"] = { mapId = 1424, continent = "ek", region = "north_ek", fpA = "Southshore", fpH = "Tarren Mill" },
-  ["Aerie Peak, The Hinterlands"] = { mapId = 1425, continent = "ek", region = "north_ek", fpA = "Aerie Peak", fpH = "Revantusk Village" },
-  ["Camp Mojache, Feralas"] = { mapId = 1444, continent = "kalimdor", region = "south_kal", fpA = "Feathermoon Stronghold", fpH = "Camp Mojache" },
-  ["Feathermoon Stronghold, Feralas"] = { mapId = 1444, continent = "kalimdor", region = "south_kal", fpA = "Feathermoon Stronghold", fpH = "Camp Mojache" },
-  ["Stonard, Swamp of Sorrows"] = { mapId = 1435, continent = "ek", region = "south_ek", fpA = "Darkshire / Nethergarde", fpH = "Stonard" },
-  ["Booty Bay, Stranglethorn Vale"] = { mapId = 1434, continent = "ek", region = "south_ek", fpA = "Booty Bay", fpH = "Booty Bay" },
-  ["Gadgetzan, Tanaris"] = { mapId = 1446, continent = "kalimdor", region = "south_kal", fpA = "Gadgetzan", fpH = "Gadgetzan" },
-  ["Elwynn Forest, Tower of Azora"] = { mapId = 1429, continent = "ek", region = "south_ek", fpA = "Stormwind (ride SE to Tower of Azora)", fpH = "Stormwind" },
-  ["Stonetalon Mountains, Sun Rock Retreat"] = { mapId = 1442, continent = "kalimdor", region = "mid_kal", fpA = "Stonetalon Peak", fpH = "Sun Rock Retreat" },
-  ["Uldaman, Badlands"] = { mapId = 1418, continent = "ek", region = "mid_ek", fpA = "Thelsamar (ride S to Badlands)", fpH = "Kargath (Badlands)", fallbackX = 42.5, fallbackY = 13.5 },
-  ["Silverwind Refuge, Ashenvale"] = { mapId = 1440, continent = "kalimdor", region = "north_kal", fpA = "Astranaar (ride SE)", fpH = "Splintertree Post" },
-  ["Shadowprey Village, Desolace"] = { mapId = 1443, continent = "kalimdor", region = "south_kal", fpA = "Nijel's Point", fpH = "Shadowprey Village" },
-  ["Stromgarde Keep, Arathi Highlands"] = { mapId = 1417, continent = "ek", region = "north_ek", fpA = "Refuge Pointe (ride SW to Stromgarde)", fpH = "Hammerfall" },
-  ["Hammerfall, Arathi Highlands"] = { mapId = 1417, continent = "ek", region = "north_ek", fpA = "Refuge Pointe", fpH = "Hammerfall" },
-}
+local function getZoneRouting()
+  return ns.ZONE_ROUTING or {}
+end
 
--- Transit hub waypoints (boats, zeppelins, tram) for Shift-click departure pin
-local TRANSIT_HUBS = {
-  menethil_theramore = {
-    mapId = 1437, x = 5.0, y = 63.5,
-    label = "Menethil Harbor South Dock (Boat -> Theramore)",
-    short = "Fly to Menethil Harbor (Wetlands) -> South Dock Boat to Theramore",
-  },
-  menethil_auberdine = {
-    mapId = 1437, x = 4.6, y = 57.1,
-    label = "Menethil Harbor North Dock (Boat -> Auberdine)",
-    short = "Fly to Menethil Harbor (Wetlands) -> North Dock Boat to Auberdine",
-  },
-  auberdine_menethil = {
-    mapId = 1439, x = 32.4, y = 43.8,
-    label = "Auberdine Dock (Boat -> Menethil Harbor)",
-    short = "Fly to Auberdine (Darkshore) -> Boat to Menethil Harbor",
-  },
-  theramore_menethil = {
-    mapId = 1445, x = 71.6, y = 56.5,
-    label = "Theramore Dock (Boat -> Menethil Harbor)",
-    short = "Fly to Theramore Isle -> Boat to Menethil Harbor",
-  },
-  bootybay_ratchet = {
-    mapId = 1434, x = 25.9, y = 73.1,
-    label = "Booty Bay Dock (Boat -> Ratchet)",
-    short = "Fly to Booty Bay -> Boat to Ratchet (Barrens)",
-  },
-  ratchet_bootybay = {
-    mapId = 1413, x = 63.7, y = 38.6,
-    label = "Ratchet Dock (Boat -> Booty Bay)",
-    short = "Fly to Ratchet (Barrens) -> Boat to Booty Bay",
-  },
-  tirisfal_org = {
-    mapId = 1420, x = 60.7, y = 58.8,
-    label = "Undercity Zeppelin Tower (Zep -> Orgrimmar)",
-    short = "Zeppelin outside Undercity (Tirisfal 60.7, 58.8) -> Orgrimmar",
-  },
-  gromgol_org = {
-    mapId = 1434, x = 31.4, y = 29.7,
-    label = "Grom'gol Zeppelin Tower (Zep -> Orgrimmar)",
-    short = "Zeppelin at Grom'gol (STV 31.4, 29.7) -> Orgrimmar",
-  },
-  org_undercity = {
-    mapId = 1411, x = 50.8, y = 13.8,
-    label = "Orgrimmar Zeppelin Tower (Zep -> Undercity)",
-    short = "Zeppelin outside Orgrimmar (Durotar 50.8, 13.8) -> Undercity",
-  },
-  org_gromgol = {
-    mapId = 1411, x = 50.6, y = 12.7,
-    label = "Orgrimmar Zeppelin Tower (Zep -> Grom'gol)",
-    short = "Zeppelin outside Orgrimmar (Durotar 50.6, 12.7) -> Grom'gol (STV)",
-  },
-  sw_tram = {
-    mapId = 1453, x = 69.4, y = 30.2,
-    label = "Deeprun Tram (Stormwind -> Ironforge)",
-    short = "Deeprun Tram in Dwarven District (or Fly) -> Ironforge",
-  },
-  if_tram = {
-    mapId = 1455, x = 76.5, y = 51.2,
-    label = "Deeprun Tram (Ironforge -> Stormwind)",
-    short = "Deeprun Tram in Tinker Town (or Fly) -> Stormwind",
-  },
-}
+local function getTransitHubs()
+  return ns.TRANSIT_HUBS or {}
+end
 
 local function parseCoords(coordsStr, zoneInfo)
   if type(coordsStr) == "string" then
@@ -154,6 +66,8 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
   if not trainer then
     return nil
   end
+  local ZONE_ROUTING = getZoneRouting()
+  local TRANSIT_HUBS = getTransitHubs()
   local z = ZONE_ROUTING[trainer.zone]
   local x, y = parseCoords(trainer.coords, z)
   local fac = (faction == "horde") and "horde" or "alliance"
@@ -173,10 +87,10 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
     routeText = string.format("Same zone: head to %s (%s)", trainer.zone, trainer.coords or "map pin")
   elseif fac == "alliance" and playerMapId == 1453 and targetMapId == 1429 then
     routeText = "Ride out of Stormwind SE to " .. trainer.zone .. (trainer.coords and (" (" .. trainer.coords .. ")") or "")
-  elseif fac == "alliance" and playerMapId == 1453 and targetMapId == 1455 then
+  elseif fac == "alliance" and playerMapId == 1453 and targetMapId == 1455 and TRANSIT_HUBS.sw_tram then
     transitHub = TRANSIT_HUBS.sw_tram
     routeText = transitHub.short .. " -> " .. trainer.zone
-  elseif fac == "alliance" and playerMapId == 1455 and targetMapId == 1453 then
+  elseif fac == "alliance" and playerMapId == 1455 and targetMapId == 1453 and TRANSIT_HUBS.if_tram then
     transitHub = TRANSIT_HUBS.if_tram
     routeText = transitHub.short .. " -> " .. trainer.zone
   elseif isCrossContinent then
@@ -187,17 +101,19 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
           routeText = "Take Booty Bay Boat -> Ratchet (Barrens) -> Fly to " .. fp
         elseif targetRegion == "north_kal" then
           transitHub = TRANSIT_HUBS.menethil_auberdine
+          local base = transitHub and transitHub.short or "Menethil Harbor Boat -> Auberdine"
           if targetMapId == 1457 then
-            routeText = transitHub.short .. " -> Boat to Rut'theran Village -> Pink portal to Darnassus"
+            routeText = base .. " -> Boat to Rut'theran Village -> Pink portal to Darnassus"
           else
-            routeText = transitHub.short .. " -> Fly to " .. fp
+            routeText = base .. " -> Fly to " .. fp
           end
         else
           transitHub = TRANSIT_HUBS.menethil_theramore
+          local base = transitHub and transitHub.short or "Menethil Harbor Boat -> Theramore"
           if targetMapId == 1445 then
-            routeText = transitHub.short .. " (trainer is in Theramore!)"
+            routeText = base .. " (trainer is in Theramore!)"
           else
-            routeText = transitHub.short .. " -> Fly to " .. fp
+            routeText = base .. " -> Fly to " .. fp
           end
         end
       else
@@ -213,7 +129,7 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
         else
           transitHub = TRANSIT_HUBS.theramore_menethil
         end
-        local baseTrip = (departPrefix ~= "") and departPrefix or transitHub.short
+        local baseTrip = (departPrefix ~= "") and departPrefix or (transitHub and transitHub.short or "Take boat to Eastern Kingdoms")
         if targetMapId == 1434 and transitHub == TRANSIT_HUBS.ratchet_bootybay then
           routeText = baseTrip .. " (trainer is in Booty Bay!)"
         else
@@ -228,10 +144,11 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
         else
           transitHub = TRANSIT_HUBS.tirisfal_org
         end
+        local base = transitHub and transitHub.short or "Take Zeppelin to Orgrimmar"
         if targetMapId == 1454 then
-          routeText = transitHub.short
+          routeText = base
         else
-          routeText = transitHub.short .. " -> Fly to " .. fp
+          routeText = base .. " -> Fly to " .. fp
         end
       else
         -- Horde Kalimdor -> EK
@@ -240,24 +157,25 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
         else
           transitHub = TRANSIT_HUBS.org_undercity
         end
+        local base = transitHub and transitHub.short or "Take Zeppelin to Eastern Kingdoms"
         if targetMapId == 1458 then
-          routeText = transitHub.short
+          routeText = base
         else
-          routeText = transitHub.short .. " -> Fly to " .. fp
+          routeText = base .. " -> Fly to " .. fp
         end
       end
     end
   elseif playerContinent == nil and targetContinent == "kalimdor" and fac == "alliance" then
     if targetRegion == "north_kal" then
       transitHub = TRANSIT_HUBS.menethil_auberdine
-      routeText = "From EK: " .. transitHub.short .. " -> " .. fp
+      routeText = "From EK: " .. (transitHub and transitHub.short or "Boat to Auberdine") .. " -> " .. fp
     else
       transitHub = TRANSIT_HUBS.menethil_theramore
-      routeText = "From EK: " .. transitHub.short .. " -> " .. fp
+      routeText = "From EK: " .. (transitHub and transitHub.short or "Boat to Theramore") .. " -> " .. fp
     end
   elseif playerContinent == nil and targetContinent == "ek" and fac == "horde" then
     transitHub = (targetRegion == "south_ek") and TRANSIT_HUBS.org_gromgol or TRANSIT_HUBS.org_undercity
-    routeText = "From Kalimdor: " .. transitHub.short .. " -> " .. fp
+    routeText = "From Kalimdor: " .. (transitHub and transitHub.short or "Zeppelin to EK") .. " -> " .. fp
   else
     routeText = "Fly to " .. fp .. " -> " .. trainer.zone .. (trainer.coords and (" (" .. trainer.coords .. ")") or "")
   end

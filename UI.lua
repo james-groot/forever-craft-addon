@@ -17,12 +17,19 @@ local routeHeaderTitle = nil
 local routeHeaderSub = nil
 local warningBanner = nil
 local warningText = nil
+local actionBanner = nil
+local actionText = nil
+local actionConfirmBtn = nil
+local actionCancelBtn = nil
+local phaseStrip = nil
+local phasePills = {}
+local emptyPackPanel = nil
 local shopFooter = {}
 local syncFeedbackSeq = 0
 local optionsExpanded = false
 
 local FRAME_W = 960
-local FRAME_H = 656
+local FRAME_H = 684
 local LEFT_W = 602
 local RIGHT_W = 318
 
@@ -145,6 +152,30 @@ local function triggerSolve()
   end
 end
 
+local function guardedChange(label, fn)
+  if ns.RequestOptionChange then
+    ns.RequestOptionChange(label, fn)
+  else
+    fn()
+    triggerSolve()
+  end
+end
+
+local function formatProtectedList(items)
+  if not items or #items == 0 then
+    return ""
+  end
+  local parts = {}
+  local lim = math.min(3, #items)
+  for i = 1, lim do
+    parts[#parts + 1] = string.format("%dx %s", items[i].qty or 1, items[i].name or "item")
+  end
+  if #items > lim then
+    parts[#parts + 1] = string.format("+%d more", #items - lim)
+  end
+  return table.concat(parts, ", ")
+end
+
 local function getActiveBalancePreset(opts)
   for i = 1, #ns.BALANCE_PRESETS do
     local p = ns.BALANCE_PRESETS[i]
@@ -227,15 +258,16 @@ local function ensureModal()
       statusMsg:SetText(err or "Invalid string")
       return
     end
-    local opts = getOpts()
-    if opts then
-      for k, v in pairs(decoded) do
-        opts[k] = v
-      end
-      opts.autoSkill = false
-    end
-    triggerSolve()
     modalFrame:Hide()
+    guardedChange("Import share code", function()
+      local opts = getOpts()
+      if opts then
+        for k, v in pairs(decoded) do
+          opts[k] = v
+        end
+        opts.autoSkill = false
+      end
+    end)
   end)
   applyBtn:SetPoint("BOTTOMRIGHT", -16, 14)
   applyBtn:SetActive(true, true)
@@ -254,6 +286,47 @@ local function ensureModal()
   return modalFrame
 end
 
+local function ensureProfessionTabs()
+  if not controls.wiz or not ns.PROFESSIONS or #ns.PROFESSIONS == 0 then
+    return
+  end
+  controls.profButtons = controls.profButtons or {}
+  if next(controls.profButtons) ~= nil then
+    return
+  end
+  local px = 10
+  for i = 1, #ns.PROFESSIONS do
+    local p = ns.PROFESSIONS[i]
+    local w = math.max(76, #p.name * 7 + 22)
+    local btn = makeFlatButton(controls.wiz, w, 24, p.name, function()
+      local opts = getOpts()
+      if not opts then
+        return
+      end
+      opts.profession = p.slug
+      if opts.autoSkill and not (ns.IsRouteLocked and ns.IsRouteLocked(p.slug)) and ns.PlayerSync then
+        local liveSkill = ns.PlayerSync.GetProfessionSkill(p.slug)
+        if liveSkill and liveSkill < 300 then
+          opts.fromSkill = math.max(1, math.min(299, liveSkill))
+          if opts.toSkill <= opts.fromSkill then
+            opts.toSkill = 300
+          end
+        end
+      end
+      triggerSolve()
+    end)
+    btn:SetPoint("TOPLEFT", px, -9)
+    local dot = btn:CreateTexture(nil, "OVERLAY")
+    dot:SetSize(5, 5)
+    dot:SetPoint("TOPRIGHT", -4, -4)
+    dot:SetColorTexture(C.emerald[1], C.emerald[2], C.emerald[3], 1)
+    dot:Hide()
+    btn.learnedDot = dot
+    controls.profButtons[p.slug] = btn
+    px = px + w + 5
+  end
+end
+
 function UI.OpenModal(mode)
   local m = ensureModal()
   m.statusMsg:SetText("")
@@ -261,6 +334,9 @@ function UI.OpenModal(mode)
     m.title:SetText("|cfff2c95cTSM / Auctionator Shopping String|r")
     m.sub:SetText("Press Ctrl+C to copy exact AH items for TSM or Auctionator shopping lists.")
     local list = ns.lastResult and ns.lastResult.ahShoppingList or {}
+    if ns.lastResult and ns.GetActiveShoppingLists then
+      list = ns.GetActiveShoppingLists(ns.lastResult)
+    end
     local str = ns.Codec.FormatTsmString(list)
     m.editBox:SetText(str ~= "" and str or "(No AH items needed)")
     m.applyBtn:Hide()
@@ -402,40 +478,9 @@ function UI.Build()
   stylePanel(wiz, C.bgPanel, C.border)
   controls.wiz = wiz
 
-  -- Row 1: 8 Profession tabs
+  -- Row 1: 8 Profession tabs (lazily created once Data Pack registers PROFESSIONS)
   controls.profButtons = {}
-  local px = 10
-  for i = 1, #ns.PROFESSIONS do
-    local p = ns.PROFESSIONS[i]
-    local w = math.max(76, #p.name * 7 + 22)
-    local btn = makeFlatButton(wiz, w, 24, p.name, function()
-      local opts = getOpts()
-      if not opts then
-        return
-      end
-      opts.profession = p.slug
-      if opts.autoSkill and ns.PlayerSync then
-        local liveSkill = ns.PlayerSync.GetProfessionSkill(p.slug)
-        if liveSkill and liveSkill < 300 then
-          opts.fromSkill = math.max(1, math.min(299, liveSkill))
-          if opts.toSkill <= opts.fromSkill then
-            opts.toSkill = 300
-          end
-        end
-      end
-      triggerSolve()
-    end)
-    btn:SetPoint("TOPLEFT", px, -9)
-    -- Subtle emerald indicator dot for professions learned on this character
-    local dot = btn:CreateTexture(nil, "OVERLAY")
-    dot:SetSize(5, 5)
-    dot:SetPoint("TOPRIGHT", -4, -4)
-    dot:SetColorTexture(C.emerald[1], C.emerald[2], C.emerald[3], 1)
-    dot:Hide()
-    btn.learnedDot = dot
-    controls.profButtons[p.slug] = btn
-    px = px + w + 5
-  end
+  ensureProfessionTabs()
 
   -- Row 2: Skill From -> To + Auto-skill chip + Alt Presets + Priority dial
   local skillLbl = wiz:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -485,12 +530,13 @@ function UI.Build()
       controls.fromBox:SetText(tostring(clamped))
       return
     end
-    opts.fromSkill = clamped
-    opts.autoSkill = false
-    if opts.toSkill <= clamped then
-      opts.toSkill = math.min(300, clamped + 1)
-    end
-    triggerSolve()
+    guardedChange("Start skill " .. tostring(clamped), function()
+      opts.fromSkill = clamped
+      opts.autoSkill = false
+      if opts.toSkill <= clamped then
+        opts.toSkill = math.min(300, clamped + 1)
+      end
+    end)
   end, function()
     local opts = getOpts()
     return opts and opts.fromSkill or 1
@@ -513,11 +559,12 @@ function UI.Build()
       controls.toBox:SetText(tostring(clamped))
       return
     end
-    opts.toSkill = clamped
-    if opts.fromSkill >= clamped then
-      opts.fromSkill = math.max(1, clamped - 1)
-    end
-    triggerSolve()
+    guardedChange("Target skill " .. tostring(clamped), function()
+      opts.toSkill = clamped
+      if opts.fromSkill >= clamped then
+        opts.fromSkill = math.max(1, clamped - 1)
+      end
+    end)
   end, function()
     local opts = getOpts()
     return opts and opts.toSkill or 300
@@ -525,22 +572,23 @@ function UI.Build()
   toBox:SetPoint("LEFT", arrowLbl, "RIGHT", 5, 0)
   controls.toBox = toBox
 
-  local autoBtn = makeFlatButton(wiz, 48, 22, "Auto", function()
+  local autoBtn = makeFlatButton(wiz, 44, 22, "Auto", function()
     local opts = getOpts()
     if not opts then
       return
     end
-    opts.autoSkill = not opts.autoSkill
-    if opts.autoSkill and ns.PlayerSync then
-      local liveSkill = ns.PlayerSync.GetProfessionSkill(opts.profession)
-      if liveSkill and liveSkill < 300 then
-        opts.fromSkill = math.max(1, math.min(299, liveSkill))
-        if opts.toSkill <= opts.fromSkill then
-          opts.toSkill = 300
+    guardedChange("Auto skill tracking", function()
+      opts.autoSkill = not opts.autoSkill
+      if opts.autoSkill and ns.PlayerSync then
+        local liveSkill = ns.PlayerSync.GetProfessionSkill(opts.profession)
+        if liveSkill and liveSkill < 300 then
+          opts.fromSkill = math.max(1, math.min(299, liveSkill))
+          if opts.toSkill <= opts.fromSkill then
+            opts.toSkill = 300
+          end
         end
       end
-    end
-    triggerSolve()
+    end)
   end, "Auto-track your character's live skill level as you craft")
   autoBtn:SetPoint("LEFT", toBox, "RIGHT", 6, 0)
   controls.autoBtn = autoBtn
@@ -550,49 +598,61 @@ function UI.Build()
   local anchor = autoBtn
   for i = 1, #ns.ALT_PRESETS do
     local preset = ns.ALT_PRESETS[i]
-    local pw = math.max(66, #preset.shortLabel * 6 + 16)
+    local pw = math.max(62, #preset.shortLabel * 6 + 14)
     local pBtn = makeFlatButton(wiz, pw, 22, preset.shortLabel, function()
       local opts = getOpts()
       if not opts then
         return
       end
-      if preset.id ~= "max-300" then
-        opts.profession = preset.profession
-      end
-      opts.fromSkill = preset.fromSkill
-      opts.toSkill = preset.toSkill
-      opts.autoSkill = false
-      triggerSolve()
+      guardedChange("Preset " .. preset.shortLabel, function()
+        if preset.id ~= "max-300" then
+          opts.profession = preset.profession
+        end
+        opts.fromSkill = preset.fromSkill
+        opts.toSkill = preset.toSkill
+        opts.autoSkill = false
+      end)
     end, preset.note)
-    pBtn:SetPoint("LEFT", anchor, "RIGHT", i == 1 and 12 or 4, 0)
+    pBtn:SetPoint("LEFT", anchor, "RIGHT", i == 1 and 10 or 4, 0)
     controls.presetButtons[preset.id] = pBtn
     anchor = pBtn
   end
 
-  -- Use Bags + Priority segmented control (right-aligned on Row 2)
-  local bagsBtn = makeFlatButton(wiz, 68, 22, "Use Bags", function()
+  -- Alts + Use Bags + Priority segmented control (right-aligned on Row 2)
+  local altsBtn = makeFlatButton(wiz, 44, 22, "Alts", function()
+    local opts = getOpts()
+    if opts then
+      opts.useAlts = not (opts.useAlts == true)
+      triggerSolve()
+    end
+  end, "Include reagent inventory cached on your same-realm/faction alts in bags & bank counts")
+  altsBtn:SetPoint("TOPRIGHT", wiz, "TOPRIGHT", -10, -40)
+  controls.altsBtn = altsBtn
+
+  local bagsBtn = makeFlatButton(wiz, 64, 22, "Use Bags", function()
     local opts = getOpts()
     if opts then
       opts.useBags = not opts.useBags
       triggerSolve()
     end
-  end, "Subtract reagents already in your bags & cached bank from the shopping list")
-  bagsBtn:SetPoint("TOPRIGHT", wiz, "TOPRIGHT", -10, -40)
+  end, "Subtract reagents already in your bags & cached bank (and prioritize owned mats when planning)")
+  bagsBtn:SetPoint("RIGHT", altsBtn, "LEFT", -4, 0)
   controls.bagsBtn = bagsBtn
 
   controls.priorityButtons = {}
   local rightAnchor = bagsBtn
   for i = #ns.BALANCE_PRESETS, 1, -1 do
     local bp = ns.BALANCE_PRESETS[i]
-    local bBtn = makeFlatButton(wiz, 62, 22, bp.label, function()
+    local bBtn = makeFlatButton(wiz, 60, 22, bp.label, function()
       local opts = getOpts()
       if not opts then
         return
       end
-      opts.greenTolerance = bp.greenTolerance
-      opts.trainerOnly = bp.trainerOnly
-      opts.rngRisk = bp.rngRisk
-      triggerSolve()
+      guardedChange(bp.label .. " mode", function()
+        opts.greenTolerance = bp.greenTolerance
+        opts.trainerOnly = bp.trainerOnly
+        opts.rngRisk = bp.rngRisk
+      end)
     end)
     bBtn:SetPoint("RIGHT", rightAnchor, "LEFT", i == #ns.BALANCE_PRESETS and -8 or -3, 0)
     controls.priorityButtons[bp.id] = bBtn
@@ -634,8 +694,9 @@ function UI.Build()
     local btn = makeFlatButton(optPanel, g.w, 22, g.label, function()
       local opts = getOpts()
       if opts then
-        opts.greenTolerance = g.id
-        triggerSolve()
+        guardedChange("Green: " .. g.label, function()
+          opts.greenTolerance = g.id
+        end)
       end
     end, g.tip)
     btn:SetPoint("TOPLEFT", r3x, r3y)
@@ -661,8 +722,9 @@ function UI.Build()
     local btn = makeFlatButton(optPanel, rk.w, 22, rk.label, function()
       local opts = getOpts()
       if opts then
-        opts.rngRisk = rk.id
-        triggerSolve()
+        guardedChange("Buffer: " .. rk.label, function()
+          opts.rngRisk = rk.id
+        end)
       end
     end, rk.tip)
     btn:SetPoint("TOPLEFT", r3x, r3y)
@@ -674,8 +736,10 @@ function UI.Build()
   local overtimeBtn = makeFlatButton(optPanel, 92, 22, "Overtime 0/5", function()
     local opts = getOpts()
     if opts then
-      opts.workingOvertimeRank = (opts.workingOvertimeRank == 5) and 0 or ((opts.workingOvertimeRank or 0) + 1)
-      triggerSolve()
+      local nextRank = (opts.workingOvertimeRank == 5) and 0 or ((opts.workingOvertimeRank or 0) + 1)
+      guardedChange("Overtime " .. tostring(nextRank) .. "/5", function()
+        opts.workingOvertimeRank = nextRank
+      end)
     end
   end, "Forever Legacy Perk: Working Overtime (click to cycle 0-5 ranks = +0% to +20% skill-up chance)")
   overtimeBtn:SetPoint("TOPLEFT", r3x, r3y)
@@ -686,8 +750,10 @@ function UI.Build()
     local opts = getOpts()
     if opts then
       local d = opts.vendorDiscountPct or 0
-      opts.vendorDiscountPct = (d == 0 and 10) or (d == 10 and 20) or 0
-      triggerSolve()
+      local nextD = (d == 0 and 10) or (d == 10 and 20) or 0
+      guardedChange("Rep -" .. tostring(nextD) .. "%", function()
+        opts.vendorDiscountPct = nextD
+      end)
     end
   end, "Vendor discount from Honored (-10%) and/or Legacy Bartering (-10%). Click to cycle.")
   vendorBtn:SetPoint("TOPLEFT", r3x, r3y)
@@ -697,8 +763,9 @@ function UI.Build()
   local trainerBtn = makeFlatButton(optPanel, 82, 22, "Trainer-only", function()
     local opts = getOpts()
     if opts then
-      opts.trainerOnly = not opts.trainerOnly
-      triggerSolve()
+      guardedChange("Trainer-only", function()
+        opts.trainerOnly = not opts.trainerOnly
+      end)
     end
   end, "Skip AH/vendor pattern hunting (auto-fills literal game gaps)")
   trainerBtn:SetPoint("TOPLEFT", r3x, r3y)
@@ -708,8 +775,9 @@ function UI.Build()
   local resaleBtn = makeFlatButton(optPanel, 74, 22, "Sell on AH", function()
     local opts = getOpts()
     if opts then
-      opts.includeAhResale = not opts.includeAhResale
-      triggerSolve()
+      guardedChange("Sell on AH", function()
+        opts.includeAhResale = not opts.includeAhResale
+      end)
     end
   end, "Count gold you make reselling liquid potions/bags on the AH (minus 5% AH fee)")
   resaleBtn:SetPoint("TOPLEFT", r3x, r3y)
@@ -764,8 +832,9 @@ function UI.Build()
     local btn = makeFlatButton(optPanel, tOpt.w, 22, tOpt.label, function()
       local opts = getOpts()
       if opts then
-        opts.timeValueGoldPerHour = tOpt.id
-        triggerSolve()
+        guardedChange("Time: " .. tOpt.label, function()
+          opts.timeValueGoldPerHour = tOpt.id
+        end)
       end
     end, tOpt.tip)
     btn:SetPoint("TOPLEFT", r4x, r4y)
@@ -777,8 +846,9 @@ function UI.Build()
   local deBtn = makeFlatButton(optPanel, 82, 22, "Disenchant", function()
     local opts = getOpts()
     if opts then
-      opts.includeDisenchant = not opts.includeDisenchant
-      triggerSolve()
+      guardedChange("Disenchant", function()
+        opts.includeDisenchant = not opts.includeDisenchant
+      end)
     end
   end, "Compare vendor sell-back vs disenchanting BoE green/blue gear into enchanting mats (after 5% AH fee)")
   deBtn:SetPoint("TOPLEFT", r4x, r4y)
@@ -802,8 +872,9 @@ function UI.Build()
     local btn = makeFlatButton(optPanel, dr.w, 22, dr.label, function()
       local opts = getOpts()
       if opts then
-        opts.deRisk = dr.id
-        triggerSolve()
+        guardedChange("DE Est: " .. dr.label, function()
+          opts.deRisk = dr.id
+        end)
       end
     end, dr.tip)
     btn:SetPoint("TOPLEFT", r4x, r4y)
@@ -864,18 +935,124 @@ function UI.Build()
     kpiTexts[def.key] = { label = lbl, value = val }
   end
 
-  -- Optional warning bar (hidden unless warnings/gaps exist)
+  --------------------------------------------------------------------
+  -- CASHFLOW PHASE STRIP (28px: Budget cap + Phase pills + Peak Gold)
+  --------------------------------------------------------------------
+  phaseStrip = makeBox("Frame", nil, mainFrame)
+  phaseStrip:SetPoint("TOPLEFT", 12, -190)
+  phaseStrip:SetPoint("TOPRIGHT", -12, -190)
+  phaseStrip:SetHeight(28)
+  stylePanel(phaseStrip, C.bgPanel, C.border)
+  controls.phaseStrip = phaseStrip
+
+  local budLbl = phaseStrip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  applyCompactFont(budLbl, 10)
+  budLbl:SetPoint("LEFT", 10, 0)
+  budLbl:SetText("Budget:")
+  budLbl:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
+
+  controls.budgetButtons = {}
+  local budgetDefs = {
+    { val = 0, label = "All", w = 32, tip = "Single shopping list for the full route" },
+    { val = -1, label = "Bag-Safe", w = 60, tip = "Split into bag-safe & trainer phases so bags never overflow" },
+    { val = 1000000, label = "100g", w = 40, tip = "Phase buying & vendor sell-back to stay near 100g peak wallet" },
+    { val = 500000, label = "50g", w = 36, tip = "Phase buying & vendor sell-back to stay near 50g peak wallet" },
+    { val = 300000, label = "30g", w = 36, tip = "Low-gold starter phases: buy -> craft -> vendor -> reinvest" },
+    { val = -2, label = "My Gold", w = 56, tip = "Match phases to your character's current wallet gold" },
+  }
+  local bx = 56
+  for i = 1, #budgetDefs do
+    local bd = budgetDefs[i]
+    local bBtn = makeFlatButton(phaseStrip, bd.w, 20, bd.label, function()
+      if ns.SetCashflowBudget then
+        ns.SetCashflowBudget(bd.val)
+      end
+    end, bd.tip)
+    bBtn:SetPoint("LEFT", bx, 0)
+    controls.budgetButtons[bd.val] = bBtn
+    bx = bx + bd.w + 3
+  end
+  controls.phasePillsStartX = bx + 8
+
+  local phaseSummaryTxt = phaseStrip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  applyCompactFont(phaseSummaryTxt, 10)
+  phaseSummaryTxt:SetPoint("RIGHT", -10, 0)
+  phaseSummaryTxt:SetJustifyH("RIGHT")
+  phaseSummaryTxt:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
+  controls.phaseSummaryTxt = phaseSummaryTxt
+
+  -- Interactive Route Lock-In / Change-Warning / Orphan-Mat Banner (hidden unless triggered)
+  actionBanner = makeBox("Frame", nil, mainFrame)
+  actionBanner:SetPoint("TOPLEFT", 12, -222)
+  actionBanner:SetPoint("TOPRIGHT", -12, -222)
+  actionBanner:SetHeight(28)
+  stylePanel(actionBanner, { 0.300, 0.165, 0.055, 0.85 }, C.borderAu)
+
+  actionCancelBtn = makeFlatButton(actionBanner, 84, 20, "Keep Locked", function()
+    if ns.pendingChange then
+      ns.CancelPendingChange()
+    elseif ns.orphanWarning then
+      ns.DismissOrphanWarning()
+    elseif ns.lockedScanNotice then
+      ns.lockedScanNotice = nil
+      ns.RefreshAllViews()
+    end
+  end)
+  actionCancelBtn:SetPoint("RIGHT", -8, 0)
+
+  actionConfirmBtn = makeFlatButton(actionBanner, 104, 20, "Unlock & Apply", function()
+    if ns.pendingChange then
+      ns.ConfirmPendingChange()
+    elseif ns.orphanWarning then
+      ns.UndoLastRouteChange()
+    elseif ns.lockedScanNotice then
+      ns.RequestUnlockRoute()
+    end
+  end)
+  actionConfirmBtn:SetPoint("RIGHT", actionCancelBtn, "LEFT", -6, 0)
+  actionConfirmBtn:SetActive(true, true)
+
+  actionText = actionBanner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  applyCompactFont(actionText, 10)
+  actionText:SetPoint("LEFT", 10, 0)
+  actionText:SetPoint("RIGHT", actionConfirmBtn, "LEFT", -8, 0)
+  actionText:SetJustifyH("LEFT")
+  actionText:SetWordWrap(false)
+  actionText:SetTextColor(C.gold[1], C.gold[2], C.gold[3])
+  actionBanner:Hide()
+
+  -- Optional warning bar (gaps, pre-flight readiness, sample prices)
   warningBanner = makeBox("Frame", nil, mainFrame)
   warningBanner:SetPoint("TOPLEFT", 12, -254)
   warningBanner:SetPoint("TOPRIGHT", -12, -254)
   warningBanner:SetHeight(24)
   stylePanel(warningBanner, C.bgGold, C.borderAu)
   warningText = warningBanner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  applyCompactFont(warningText, 10)
   warningText:SetPoint("LEFT", 10, 0)
   warningText:SetPoint("RIGHT", -10, 0)
   warningText:SetJustifyH("LEFT")
+  warningText:SetWordWrap(false)
   warningText:SetTextColor(C.gold[1], C.gold[2], C.gold[3])
   warningBanner:Hide()
+
+  -- Neutral, ad-free Empty Data Pack state panel (Blizzard Add-On Policy compliant)
+  emptyPackPanel = makeBox("Frame", nil, mainFrame)
+  emptyPackPanel:SetPoint("TOPLEFT", 12, -52)
+  emptyPackPanel:SetPoint("BOTTOMRIGHT", -12, 12)
+  stylePanel(emptyPackPanel, C.bgPanel, C.border)
+
+  local epTitle = emptyPackPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  epTitle:SetPoint("CENTER", 0, 26)
+  epTitle:SetText("|cffeef1f8Forever Craft Engine Ready — No Data Pack Loaded|r")
+
+  local epBody = emptyPackPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  epBody:SetPoint("TOP", epTitle, "BOTTOM", 0, -12)
+  epBody:SetWidth(540)
+  epBody:SetJustifyH("CENTER")
+  epBody:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
+  epBody:SetText("The free Forever Craft solver engine is active, but no recipe Data Pack was found in Interface/AddOns/ForeverCraft_Data/. Install a compatible ForeverCraft_Data addon folder and reload your UI (/reload).")
+  emptyPackPanel:Hide()
 
   --------------------------------------------------------------------
   -- TWO-COLUMN MAIN BODY: LEFT ROUTE TABLE | RIGHT SHOPPING LIST
@@ -897,8 +1074,36 @@ function UI.Build()
   routeHeaderTitle:SetPoint("LEFT", 12, 0)
   routeHeaderTitle:SetTextColor(C.textMain[1], C.textMain[2], C.textMain[3])
 
+  local lockBtn = makeFlatButton(leftHdr, 88, 20, "Lock Route", function()
+    if ns.IsRouteLocked and ns.IsRouteLocked() then
+      ns.RequestUnlockRoute()
+    elseif ns.LockCurrentRoute then
+      ns.LockCurrentRoute("manual")
+    end
+  end, "Lock your recipe route before buying mats so filter clicks or AH scans never rewrite your path")
+  lockBtn:SetPoint("RIGHT", -8, 0)
+  controls.lockBtn = lockBtn
+
+  local resetOverridesBtn = makeFlatButton(leftHdr, 78, 20, "Overrides", function()
+    if ns.ClearItemDispositions then
+      ns.ClearItemDispositions()
+    end
+  end, "Clear all per-item Keep / Vendor / DE / AH overrides")
+  resetOverridesBtn:SetPoint("RIGHT", lockBtn, "LEFT", -4, 0)
+  resetOverridesBtn:Hide()
+  controls.resetOverridesBtn = resetOverridesBtn
+
+  local resetSkippedBtn = makeFlatButton(leftHdr, 72, 20, "Skipped", function()
+    if ns.ClearExcludedItems then
+      ns.ClearExcludedItems()
+    end
+  end, "Restore AH materials you excluded via Re-Route")
+  resetSkippedBtn:SetPoint("RIGHT", lockBtn, "LEFT", -4, 0)
+  resetSkippedBtn:Hide()
+  controls.resetSkippedBtn = resetSkippedBtn
+
   routeHeaderSub = leftHdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  routeHeaderSub:SetPoint("RIGHT", -12, 0)
+  routeHeaderSub:SetPoint("RIGHT", lockBtn, "LEFT", -8, 0)
   routeHeaderSub:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
 
   -- Column headers
@@ -1028,6 +1233,7 @@ local function getOrCreateRouteRow(idx)
   row = makeBox("Button", nil, routeScrollChild)
   row:SetWidth(LEFT_W - 26)
   row:SetHeight(44)
+  row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   stylePanel(row, C.bgPanel, C.border)
 
   local bar = row:CreateTexture(nil, "OVERLAY")
@@ -1161,7 +1367,10 @@ local function getOrCreateRouteRow(idx)
           GameTooltip:AddLine("DE drops: " .. table.concat(yParts, ", "), 0.65, 0.7, 0.8, true)
         end
       end
-      GameTooltip:AddLine("Click to select in open TradeSkill window", 0.5, 0.55, 0.65)
+      GameTooltip:AddLine("Left-click: select in open TradeSkill window", 0.5, 0.55, 0.65)
+      if self._step.resultItemId and self._step.resaleSource ~= "intermediate" then
+        GameTooltip:AddLine("Right-click: cycle output mode (Auto / Keep / Vendor / DE / AH)", 0.95, 0.79, 0.36)
+      end
       GameTooltip:Show()
     end
   end)
@@ -1173,7 +1382,14 @@ local function getOrCreateRouteRow(idx)
     end
   end)
 
-  row:SetScript("OnClick", function(self)
+  row:SetScript("OnClick", function(self, mouseBtn)
+    if mouseBtn == "RightButton" then
+      if self._step and self._step.resultItemId and self._step.resaleSource ~= "intermediate" and ns.CycleItemDisposition then
+        local isDeElig = self._step.disenchant ~= nil
+        ns.CycleItemDisposition(self._step.resultItemId, isDeElig, self._step.resultItemName or self._step.recipeName)
+      end
+      return
+    end
     if self._action and self._action.kind == "trainer" and self._action.trainer and ns.Waypoints then
       local fac = ns.PlayerSync and ns.PlayerSync.GetPlayerFaction() or "alliance"
       ns.Waypoints.PinTrainer(self._action.trainer, fac, IsShiftKeyDown and IsShiftKeyDown())
@@ -1258,6 +1474,16 @@ local function getOrCreateShopRow(idx)
         local mailPart = eff.inMail > 0 and string.format(" + %d in mail", eff.inMail) or ""
         GameTooltip:AddLine(string.format("Owned: %d%s / %d needed", eff.owned, mailPart, eff.needed), 0.2, 0.83, 0.6)
       end
+      if ns.PlayerSync and ns.PlayerSync.GetAltBreakdown then
+        local alts = ns.PlayerSync.GetAltBreakdown(self._item.itemId)
+        if alts and #alts > 0 then
+          local aParts = {}
+          for ai = 1, math.min(4, #alts) do
+            aParts[#aParts + 1] = string.format("%s (%d)", alts[ai].name, alts[ai].count)
+          end
+          GameTooltip:AddLine("On alts: " .. table.concat(aParts, ", "), 0.49, 0.83, 0.99, true)
+        end
+      end
       if self._item.source == "ah" then
         GameTooltip:AddLine("Left-click at Auction House to search this item", 0.95, 0.79, 0.36)
       end
@@ -1296,9 +1522,32 @@ end
 
 --- Render the latest SolverResult and control states into the UI.
 function UI.Render(result)
-  if not mainFrame or not result then
+  if not mainFrame then
     return
   end
+
+  -- Handle Empty Data Pack cleanly (zero errors, zero ads/URLs)
+  if not ns.DataPackLoaded or not result then
+    if emptyPackPanel then emptyPackPanel:Show() end
+    if controls.wiz then controls.wiz:Hide() end
+    if controls.kpiStrip then controls.kpiStrip:Hide() end
+    if controls.phaseStrip then controls.phaseStrip:Hide() end
+    if actionBanner then actionBanner:Hide() end
+    if warningBanner then warningBanner:Hide() end
+    if controls.leftPanel then controls.leftPanel:Hide() end
+    if controls.rightPanel then controls.rightPanel:Hide() end
+    if controls.priceLabel then controls.priceLabel:SetText("No Data Pack loaded") end
+    if controls.priceDot then controls.priceDot:SetColorTexture(C.textMute[1], C.textMute[2], C.textMute[3], 1) end
+    return
+  end
+
+  if emptyPackPanel then emptyPackPanel:Hide() end
+  if controls.wiz then controls.wiz:Show() end
+  if controls.kpiStrip then controls.kpiStrip:Show() end
+  if controls.phaseStrip then controls.phaseStrip:Show() end
+  if controls.leftPanel then controls.leftPanel:Show() end
+  if controls.rightPanel then controls.rightPanel:Show() end
+  ensureProfessionTabs()
 
   local opts = result.options
   local FormatCopper = ns.Pricing.FormatCopper
@@ -1427,6 +1676,9 @@ function UI.Render(result)
   controls.trainerBtn:SetActive(opts.trainerOnly == true, false)
   controls.resaleBtn:SetActive(opts.includeAhResale == true, false)
   controls.bagsBtn:SetActive(opts.useBags == true, false)
+  if controls.altsBtn then
+    controls.altsBtn:SetActive(savedOpts and savedOpts.useAlts == true, false)
+  end
 
   local tv = opts.timeValueGoldPerHour or 0
   for id, btn in pairs(controls.timeButtons) do
@@ -1489,7 +1741,109 @@ function UI.Render(result)
   local durTxt = ns.Pricing.FormatDuration(t.estimatedCraftTimeMs or 0)
   kpiTexts.crafts.value:SetText("|cffeef1f8" .. tostring(t.totalCrafts) .. "|r |cff7c8496~" .. durTxt .. "|r")
 
-  -- Warnings & first-run sample-price nudge banner + dynamic layout anchoring
+  -- Cashflow Phase Strip rendering
+  local curBudget = savedOpts and tonumber(savedOpts.cashflowBudget) or 0
+  if controls.budgetButtons then
+    for bVal, bBtn in pairs(controls.budgetButtons) do
+      bBtn:SetActive(bVal == curBudget, bVal ~= 0 and bVal == curBudget)
+    end
+  end
+  local plan = result.phasePlan
+  local activePhase, activePhaseIdx, totalPhases = nil, 1, 1
+  if ns.GetActivePhase then
+    activePhase, activePhaseIdx, totalPhases = ns.GetActivePhase(result)
+  end
+  local px = controls.phasePillsStartX or 340
+  local maxPillX = FRAME_W - 260
+  if plan and plan.phases and #plan.phases > 1 then
+    for i = 1, #plan.phases do
+      local ph = plan.phases[i]
+      local pill = phasePills[i]
+      if not pill then
+        pill = makeFlatButton(phaseStrip, 66, 20, "P" .. tostring(i), function(self)
+          if self._phaseIdx and ns.SetActivePhase then
+            ns.SetActivePhase(self._phaseIdx)
+          end
+        end)
+        phasePills[i] = pill
+      end
+      pill._phaseIdx = i
+      local lbl = string.format("P%d:%d-%d", i, ph.fromSkill, ph.toSkill)
+      local pw = math.max(54, #lbl * 6 + 10)
+      if px + pw <= maxPillX then
+        pill:SetWidth(pw)
+        pill.label:SetText(lbl)
+        pill._tooltip = string.format(
+          "Phase %d (%d -> %d)\nUpfront buy: %s\nVendor back: -%s\nEst. bag slots: %d",
+          i, ph.fromSkill, ph.toSkill,
+          ns.Pricing.FormatCopperPlain(ph.spendCopper or 0),
+          ns.Pricing.FormatCopperPlain(ph.sellBackCopper or 0),
+          ph.peakBagSlots or 0
+        )
+        pill:ClearAllPoints()
+        pill:SetPoint("LEFT", px, 0)
+        pill:SetActive(i == activePhaseIdx, i == activePhaseIdx)
+        pill:Show()
+        px = px + pw + 3
+      else
+        pill:Hide()
+      end
+    end
+    for i = #plan.phases + 1, #phasePills do
+      phasePills[i]:Hide()
+    end
+    if controls.phaseSummaryTxt then
+      local peakStr = ns.Pricing.FormatCopperPlain(plan.peakWalletCopper or 0)
+      local fullStr = ns.Pricing.FormatCopperPlain(plan.allAtOnceCopper or 0)
+      if plan.reachableSkill and plan.reachableSkill < opts.toSkill then
+        controls.phaseSummaryTxt:SetText(string.format("|cfff2c95cReach %d/%d|r · Peak %s", plan.reachableSkill, opts.toSkill, peakStr))
+      else
+        controls.phaseSummaryTxt:SetText(string.format("|cff34d399Peak %s|r |cff7c8496(vs %s)|r", peakStr, fullStr))
+      end
+    end
+  else
+    for i = 1, #phasePills do
+      phasePills[i]:Hide()
+    end
+    if controls.phaseSummaryTxt then
+      controls.phaseSummaryTxt:SetText("|cff7c8496Pick Bag-Safe or a gold cap to split buy/vendor loops|r")
+    end
+  end
+
+  -- Interactive Route Lock-In / Change-Warning Banner
+  local showActionBanner = false
+  if ns.pendingChange then
+    showActionBanner = true
+    local p = ns.pendingChange
+    local mats = formatProtectedList(p.protectedMats)
+    if p.isUnlockOnly then
+      actionText:SetText("Locked Route has bought/owned mats (" .. mats .. ") — unlock to re-plan?")
+      actionConfirmBtn.label:SetText("Confirm Unlock")
+      actionCancelBtn.label:SetText("Keep Locked")
+    elseif mats ~= "" then
+      actionText:SetText(string.format("Route Locked: '%s' may strand mats (%s).", p.label or "change", mats))
+      actionConfirmBtn.label:SetText("Unlock & Apply")
+      actionCancelBtn.label:SetText("Keep Locked")
+    else
+      actionText:SetText(string.format("Route Locked: unlock to apply '%s'?", p.label or "change"))
+      actionConfirmBtn.label:SetText("Unlock & Apply")
+      actionCancelBtn.label:SetText("Keep Locked")
+    end
+  elseif ns.orphanWarning then
+    showActionBanner = true
+    local w = ns.orphanWarning
+    local mats = formatProtectedList(w.items)
+    actionText:SetText(string.format("Route changed (%s) — unused bought/owned mats: %s.", w.label or "filter", mats))
+    actionConfirmBtn.label:SetText("Undo Change")
+    actionCancelBtn.label:SetText("Keep New")
+  elseif ns.lockedScanNotice then
+    showActionBanner = true
+    actionText:SetText(ns.lockedScanNotice)
+    actionConfirmBtn.label:SetText("Unlock")
+    actionCancelBtn.label:SetText("Dismiss")
+  end
+
+  -- Warnings, Pre-Flight Readiness & first-run sample-price nudge banner + dynamic layout anchoring
   local warnLines = {}
   if #result.gaps > 0 then
     local gParts = {}
@@ -1497,6 +1851,12 @@ function UI.Render(result)
       gParts[#gParts + 1] = result.gaps[i].fromSkill .. "->" .. result.gaps[i].toSkill
     end
     warnLines[#warnLines + 1] = "Uncovered gaps: " .. table.concat(gParts, ", ") .. " (try Cheapest)."
+  end
+  if result.preFlightAlerts then
+    for i = 1, math.min(2, #result.preFlightAlerts) do
+      local al = result.preFlightAlerts[i]
+      warnLines[#warnLines + 1] = type(al) == "table" and al.text or tostring(al)
+    end
   end
   for i = 1, #result.warnings do
     warnLines[#warnLines + 1] = result.warnings[i]
@@ -1506,39 +1866,98 @@ function UI.Render(result)
   end
 
   local wizH = optionsExpanded and 136 or 68
-  local kpiTop = -(52 + wizH + 8)
+  local curY = -(52 + wizH + 8)
   if controls.kpiStrip then
     controls.kpiStrip:ClearAllPoints()
-    controls.kpiStrip:SetPoint("TOPLEFT", 12, kpiTop)
-    controls.kpiStrip:SetPoint("TOPRIGHT", -12, kpiTop)
+    controls.kpiStrip:SetPoint("TOPLEFT", 12, curY)
+    controls.kpiStrip:SetPoint("TOPRIGHT", -12, curY)
   end
-  local warnTop = kpiTop - 56 - 6
+  curY = curY - 56 - 6
+  if controls.phaseStrip then
+    controls.phaseStrip:ClearAllPoints()
+    controls.phaseStrip:SetPoint("TOPLEFT", 12, curY)
+    controls.phaseStrip:SetPoint("TOPRIGHT", -12, curY)
+  end
+  curY = curY - 28 - 6
+
+  if showActionBanner and actionBanner then
+    actionBanner:ClearAllPoints()
+    actionBanner:SetPoint("TOPLEFT", 12, curY)
+    actionBanner:SetPoint("TOPRIGHT", -12, curY)
+    actionBanner:Show()
+    curY = curY - 28 - 4
+  elseif actionBanner then
+    actionBanner:Hide()
+  end
+
   if #warnLines > 0 then
     warningText:SetText(table.concat(warnLines, "  |  "))
     warningBanner:ClearAllPoints()
-    warningBanner:SetPoint("TOPLEFT", 12, warnTop)
-    warningBanner:SetPoint("TOPRIGHT", -12, warnTop)
+    warningBanner:SetPoint("TOPLEFT", 12, curY)
+    warningBanner:SetPoint("TOPRIGHT", -12, curY)
     warningBanner:Show()
-    controls.leftPanel:ClearAllPoints()
-    controls.leftPanel:SetPoint("TOPLEFT", 12, warnTop - 28)
-    controls.leftPanel:SetPoint("BOTTOMLEFT", 12, 12)
+    curY = curY - 24 - 4
   else
     warningBanner:Hide()
-    controls.leftPanel:ClearAllPoints()
-    controls.leftPanel:SetPoint("TOPLEFT", 12, kpiTop - 56 - 8)
-    controls.leftPanel:SetPoint("BOTTOMLEFT", 12, 12)
   end
 
-  -- Route Table Header
+  controls.leftPanel:ClearAllPoints()
+  controls.leftPanel:SetPoint("TOPLEFT", 12, curY)
+  controls.leftPanel:SetPoint("BOTTOMLEFT", 12, 12)
+
+  -- Route Table Header + Lock Route + Override/Skipped Reset pills
   local pMeta = ns.PROFESSION_MAP and ns.PROFESSION_MAP[opts.profession]
   local pName = pMeta and pMeta.name or opts.profession
-  routeHeaderTitle:SetText(string.format("%s Route (%d -> %d)", pName, opts.fromSkill, opts.toSkill))
+  local lockBadge = result.isLocked and " |cff34d399[LOCKED]|r" or ""
+  routeHeaderTitle:SetText(string.format("%s Route (%d -> %d)%s", pName, opts.fromSkill, opts.toSkill, lockBadge))
+
+  local hdrLeftAnchor = controls.lockBtn
+  if controls.lockBtn then
+    if result.isLocked then
+      controls.lockBtn.label:SetText("Locked · Unlock")
+      controls.lockBtn:SetWidth(96)
+      controls.lockBtn:SetActive(true, true)
+    else
+      controls.lockBtn.label:SetText("Lock Route")
+      controls.lockBtn:SetWidth(76)
+      controls.lockBtn:SetActive(false, false)
+    end
+  end
+
+  local ovCount = ns.CountItemDispositions and ns.CountItemDispositions() or 0
+  if controls.resetOverridesBtn then
+    if ovCount > 0 then
+      controls.resetOverridesBtn.label:SetText(string.format("Reset (%d)", ovCount))
+      controls.resetOverridesBtn:ClearAllPoints()
+      controls.resetOverridesBtn:SetPoint("RIGHT", hdrLeftAnchor, "LEFT", -4, 0)
+      controls.resetOverridesBtn:Show()
+      hdrLeftAnchor = controls.resetOverridesBtn
+    else
+      controls.resetOverridesBtn:Hide()
+    end
+  end
+
+  local skCount = ns.CountExcludedItems and ns.CountExcludedItems() or 0
+  if controls.resetSkippedBtn then
+    if skCount > 0 then
+      controls.resetSkippedBtn.label:SetText(string.format("Skipped (%d)", skCount))
+      controls.resetSkippedBtn:ClearAllPoints()
+      controls.resetSkippedBtn:SetPoint("RIGHT", hdrLeftAnchor, "LEFT", -4, 0)
+      controls.resetSkippedBtn:Show()
+      hdrLeftAnchor = controls.resetSkippedBtn
+    else
+      controls.resetSkippedBtn:Hide()
+    end
+  end
+
+  routeHeaderSub:ClearAllPoints()
+  routeHeaderSub:SetPoint("RIGHT", hdrLeftAnchor, "LEFT", -8, 0)
   local timeTag = (tv > 0) and string.format(" | %dg/h", tv) or ""
   local factionTag = (opts.faction == "horde" and "Horde" or "Alliance") .. " | ~" .. durTxt .. timeTag
   if mySkill then
     local capStr = myMaxSkill and string.format("%d/%d", mySkill, myMaxSkill) or tostring(mySkill)
     local capWarn = (myMaxSkill and mySkill >= myMaxSkill and myMaxSkill < 300) and " |cfff2c95c(CAP!)|r" or ""
-    routeHeaderSub:SetText(string.format("Your skill: |cff34d399%s|r%s | %s", capStr, capWarn, factionTag))
+    routeHeaderSub:SetText(string.format("Skill: |cff34d399%s|r%s | %s", capStr, capWarn, factionTag))
   else
     routeHeaderSub:SetText(factionTag)
   end
@@ -1668,8 +2087,20 @@ function UI.Render(result)
       row.skillTxt:SetText(string.format("%s|cffb9c1d2%d|r|cff596175->|r|cffb9c1d2%d|r", prefix, st.fromSkill, st.toSkill))
 
       local qtyTag = st.outputQuantity > 1 and string.format(" |cff8f99ad(%dx)|r", st.outputQuantity) or ""
+      local dispTag = ""
+      if st.disposition == "keep" then
+        dispTag = " |cfff2c95c[KEEP]|r"
+      elseif st.disposition == "vendor" then
+        dispTag = " |cff7c8496[VEND]|r"
+      elseif st.disposition == "de" then
+        dispTag = " |cff34d399[DE]|r"
+      elseif st.disposition == "ah" then
+        dispTag = " |cff7dd3fc[AH]|r"
+      elseif st.isBag and st.resaleSource ~= "ah" then
+        dispTag = " |cfff2c95c[BAG]|r"
+      end
       local nameColor = isDone and "|cff7c8496" or (isCurrent and "|cfff2c95c" or "|cffeef1f8")
-      row.nameTxt:SetText(nameColor .. st.recipeName .. "|r" .. qtyTag)
+      row.nameTxt:SetText(nameColor .. st.recipeName .. "|r" .. qtyTag .. dispTag)
 
       -- Craft notes (trainer & Theramore travel notes now have their own dedicated TRAIN action row)
       local noteLines = {}
@@ -1857,8 +2288,13 @@ function UI.Render(result)
     return remTotal
   end
 
-  local ahTotal = renderShopSection("BUY ON AH", result.ahShoppingList)
-  local vendorTotal = renderShopSection("BUY FROM VENDOR", result.vendorShoppingList)
+  local activeAhList, activeVendorList = result.ahShoppingList, result.vendorShoppingList
+  if ns.GetActiveShoppingLists then
+    activeAhList, activeVendorList = ns.GetActiveShoppingLists(result)
+  end
+  local phaseTag = (activePhase and totalPhases > 1) and string.format(" (P%d/%d)", activePhaseIdx, totalPhases) or ""
+  local ahTotal = renderShopSection("BUY ON AH" .. phaseTag, activeAhList)
+  local vendorTotal = renderShopSection("BUY FROM VENDOR" .. phaseTag, activeVendorList)
 
   for i = sIdx + 1, #shopRows do
     shopRows[i]:Hide()

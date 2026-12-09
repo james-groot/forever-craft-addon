@@ -1,5 +1,7 @@
 -- AHDrawer.lua — Docked Auction House "Click-Buy" drawer (C_AuctionHouse commodities +
--- Auctionator bridge + price-spike guard + in-mail tracking) and MerchantFrame 1-click vendor buy.
+-- Auctionator bridge + price-spike guard + Skip & Re-Route + in-mail tracking),
+-- dual-action MerchantFrame (1-click Vendor Buy + 12-stack-safe Sell Phase Crafts),
+-- BankFrame 1-click Withdraw Mats, and MailFrame 1-click Attach Mats / DE Greens.
 local _, ns = ...
 
 local AHDrawer = {}
@@ -7,6 +9,8 @@ ns.AHDrawer = AHDrawer
 
 local DRAWER_W = 266
 local DRAWER_H = 440
+local MAX_SELL_STACKS_PER_CLICK = 12 -- Matches WoW's 12-slot Buyback tab so every click is 100% recoverable
+local MAX_MAIL_ATTACHMENTS = 12
 
 local C = {
   bgCanvas  = { 0.055, 0.067, 0.090, 0.98 },
@@ -39,14 +43,27 @@ local eventFrame = nil
 local drawer = nil
 local toggleTab = nil
 local merchantBar = nil
+local bankBar = nil
+local mailBar = nil
 local drawerRows = {}
 local drawerCollapsed = false
 local isAHVisible = false
 local isMerchantVisible = false
+local isBankVisible = false
+local isMailVisible = false
 local merchantMatches = {}
 local merchantTotalCopper = 0
+local merchantSellSlots = {}
+local merchantSellTotalCopper = 0
+local merchantSellExtraStacks = 0
 local merchantBuyLocked = false
+local merchantSellLocked = false
 local merchantDismissed = false
+local bankWithdrawSlots = {}
+local bankDismissed = false
+local mailAltPlan = nil
+local mailDeSlots = {}
+local mailDismissed = false
 local nonCommodityItems = {}
 local pendingAutoSearchItemId = nil
 
@@ -225,13 +242,22 @@ end
 local function getRemainingAHItems(result)
   local out = {}
   local doneList = {}
-  if not result or not result.ahShoppingList then
-    return out, doneList, 0, 0
+  if not result then
+    return out, doneList, 0, 0, nil
+  end
+  local ahList, _, activePhase = nil, nil, nil
+  if ns.GetActiveShoppingLists then
+    ahList, _, activePhase = ns.GetActiveShoppingLists(result)
+  else
+    ahList = result.ahShoppingList
+  end
+  if not ahList then
+    return out, doneList, 0, 0, activePhase
   end
   local totalRemCost = 0
   local inMailTotal = 0
-  for i = 1, #result.ahShoppingList do
-    local eff = ns.GetEffectiveShoppingItem(result.ahShoppingList[i])
+  for i = 1, #ahList do
+    local eff = ns.GetEffectiveShoppingItem(ahList[i])
     if eff then
       if eff.inMail > 0 then
         inMailTotal = inMailTotal + 1
@@ -244,7 +270,7 @@ local function getRemainingAHItems(result)
       end
     end
   end
-  return out, doneList, totalRemCost, inMailTotal
+  return out, doneList, totalRemCost, inMailTotal, activePhase
 end
 
 local function findSelectedItem(remaining)
@@ -492,40 +518,31 @@ local function ensureDrawer()
   selItemTxt:SetTextColor(C.textMain[1], C.textMain[2], C.textMain[3])
   drawer.selItemTxt = selItemTxt
 
-  -- Primary Click-Buy button (+ conditional Skip button on price spikes)
+  -- Primary Click-Buy button (+ conditional Re-Route button on 0-listed or price spikes)
   local actionBtn = makeBtn(drawer, DRAWER_W - 16, 26, "1. Check Price", handlePrimaryBuyClick, "WoW requires 2 clicks per item: Check Price, then Confirm Buy")
   actionBtn:SetPoint("TOPLEFT", 8, -66)
   drawer.actionBtn = actionBtn
 
-  local skipBtn = makeBtn(drawer, 64, 26, "Skip", function()
+  local skipBtn = makeBtn(drawer, 68, 26, "Re-Route", function()
     local rem = getRemainingAHItems(ns.lastResult)
-    local curId = buyState.selectedItemId
-    resetQuote("Skipped high-priced listing.", true)
-    local nextItem = nil
-    for i = 1, #rem do
-      if rem[i].itemId == curId and rem[i + 1] then
-        nextItem = rem[i + 1]
-        break
-      end
+    local target = findSelectedItem(rem)
+    if not target then
+      return
     end
-    if not nextItem then
-      for i = 1, #rem do
-        if rem[i].itemId ~= curId then
-          nextItem = rem[i]
-          break
-        end
-      end
+    resetQuote("Re-routing around " .. target.name .. "...", true)
+    buyState.selectedItemId = nil
+    if ns.ExcludeItemAndReroute then
+      ns.ExcludeItemAndReroute(target.itemId, target.name)
     end
-    if nextItem then
-      buyState.selectedItemId = nextItem.itemId
-      if isCommodityCandidate(nextItem) and supportsCommodityBuy() then
-        requestCommoditySearch(nextItem.itemId)
-      end
+    local nextRem = getRemainingAHItems(ns.lastResult)
+    local nextItem = findSelectedItem(nextRem)
+    if nextItem and isCommodityCandidate(nextItem) and supportsCommodityBuy() then
+      requestCommoditySearch(nextItem.itemId)
     end
     AHDrawer.Refresh(ns.lastResult)
-  end, "Skip this overpriced item and move to the next one")
+  end, "Exclude this 0-listed or price-spiked material and re-solve to the next-cheapest recipe path")
   skipBtn:SetPoint("TOPRIGHT", -8, -66)
-  skipBtn:SetStyle(C.bgPanel, C.borderHi, C.textSub)
+  skipBtn:SetStyle(C.bgWarn, C.borderAu, C.gold)
   skipBtn:Hide()
   drawer.skipBtn = skipBtn
 
@@ -700,20 +717,35 @@ local function getOrCreateDrawerRow(idx)
 end
 
 function AHDrawer.IsActive()
-  return isAHVisible or isMerchantVisible
+  return isAHVisible or isMerchantVisible or isBankVisible or isMailVisible
 end
 
 function AHDrawer.Refresh(result)
   if isMerchantVisible then
     AHDrawer.RefreshMerchantBar(result)
   end
+  if isBankVisible then
+    AHDrawer.RefreshBankBar(result)
+  end
+  if isMailVisible then
+    AHDrawer.RefreshMailBar(result)
+  end
   if not drawer or not isAHVisible or drawerCollapsed then
     return
   end
 
-  local remaining, doneList, totalRemCost, inMailTotal = getRemainingAHItems(result)
+  local remaining, doneList, totalRemCost, inMailTotal, activePhase = getRemainingAHItems(result)
   local FormatCopper = ns.Pricing.FormatCopper
   local FormatPlain = ns.Pricing.FormatCopperPlain
+  local totalPhases = result and result.phasePlan and result.phasePlan.phases and #result.phasePlan.phases or 1
+
+  if drawer.title then
+    if activePhase and totalPhases > 1 then
+      drawer.title:SetText(string.format("|cfff2c95cFC|r |cffeef1f8P%d/%d Buy|r", activePhase.index, totalPhases))
+    else
+      drawer.title:SetText("|cfff2c95cFC|r |cffeef1f8Buy List|r")
+    end
+  end
 
   -- Show Auctionator quick-push if available
   if Auctionator and Auctionator.API and Auctionator.API.v1 and type(Auctionator.API.v1.MultiSearchExact) == "function" then
@@ -774,6 +806,7 @@ function AHDrawer.Refresh(result)
   elseif buyState.searchedItemId == target.itemId and buyState.liveAvailable <= 0 then
     drawer.actionBtn.label:SetText("0 Listed - Refresh")
     drawer.actionBtn:SetStyle(C.bgInset, C.border, C.textMute)
+    showSkip = true
   elseif buyState.searchedItemId == target.itemId then
     local liveTag = (buyState.liveEstTotal > 0) and (" (~" .. FormatPlain(buyState.liveEstTotal) .. ")") or ""
     drawer.actionBtn.label:SetText("1. Check Price" .. liveTag)
@@ -785,7 +818,7 @@ function AHDrawer.Refresh(result)
 
   if drawer.skipBtn then
     if showSkip then
-      drawer.actionBtn:SetWidth(DRAWER_W - 86)
+      drawer.actionBtn:SetWidth(DRAWER_W - 90)
       drawer.skipBtn:Show()
     else
       drawer.actionBtn:SetWidth(DRAWER_W - 16)
@@ -881,14 +914,31 @@ local function getMerchantItemDetails(mIdx)
   return nil, nil, nil, nil, false
 end
 
+local function useContainerSlot(bag, slot)
+  if C_Container and C_Container.UseContainerItem then
+    return pcall(C_Container.UseContainerItem, bag, slot)
+  elseif UseContainerItem then
+    return pcall(UseContainerItem, bag, slot)
+  end
+  return false
+end
+
 local function scanMerchantMatches(result)
   local matches = {}
-  if not result or not result.vendorShoppingList or not GetMerchantNumItems then
+  if not result or not GetMerchantNumItems then
+    return matches, 0
+  end
+  local vendorList = result.vendorShoppingList
+  if ns.GetActiveShoppingLists then
+    local _, vList = ns.GetActiveShoppingLists(result)
+    vendorList = vList
+  end
+  if not vendorList then
     return matches, 0
   end
   local neededById = {}
-  for i = 1, #result.vendorShoppingList do
-    local eff = ns.GetEffectiveShoppingItem(result.vendorShoppingList[i])
+  for i = 1, #vendorList do
+    local eff = ns.GetEffectiveShoppingItem(vendorList[i])
     if eff and not eff.isDone and eff.remaining > 0 then
       neededById[eff.itemId] = eff
     end
@@ -970,6 +1020,9 @@ local function executeMerchantBuy()
   if ns.Print and #boughtNames > 0 then
     ns.Print("Requested vendor supplies: " .. table.concat(boughtNames, ", "))
   end
+  if #boughtNames > 0 and ns.AutoLockRouteOnPurchase then
+    ns.AutoLockRouteOnPurchase("auto_purchase")
+  end
   if C_Timer and C_Timer.After then
     C_Timer.After(0.5, function()
       merchantBuyLocked = false
@@ -979,21 +1032,119 @@ local function executeMerchantBuy()
   end
 end
 
+--- Collect whitelist-only crafted items in bags eligible for 1-click vendor sell-back.
+--- Never sells locked, soulbound, or enchanted items; caps at 12 stacks per click so
+--- 100% of sold stacks remain recoverable in WoW's 12-slot Buyback tab.
+function AHDrawer.CollectMerchantSellItems(result)
+  local slots = {}
+  if not result or not ns.PlayerSync or not ns.PlayerSync.FindBagSlotsForItems then
+    return slots, 0, 0
+  end
+  local sellMap = {}
+  local activePhase = ns.GetActivePhase and ns.GetActivePhase(result) or nil
+  if activePhase and activePhase.sellableOutputs and next(activePhase.sellableOutputs) ~= nil then
+    for itemId, info in pairs(activePhase.sellableOutputs) do
+      sellMap[itemId] = info
+    end
+  elseif result.steps then
+    for i = 1, #result.steps do
+      local st = result.steps[i]
+      if st.canAutoVendor and st.resultItemId and (st.resultSellPrice or 0) > 0 then
+        sellMap[st.resultItemId] = {
+          itemId = st.resultItemId,
+          name = st.resultName or st.recipeName,
+          sellPrice = st.resultSellPrice,
+          maxQty = (st.crafts or 0) * math.max(1, st.outputQuantity or 1),
+        }
+      end
+    end
+  end
+  if next(sellMap) == nil then
+    return slots, 0, 0
+  end
+
+  local bagHits = ns.PlayerSync.FindBagSlotsForItems(sellMap)
+  local totalCopper = 0
+  local extraStacks = 0
+  for i = 1, #bagHits do
+    local hit = bagHits[i]
+    -- Hard safety gates: never touch locked, soulbound, or enchanted gear!
+    if not hit.isLocked and not hit.isBound and not hit.hasEnchant then
+      if #slots < MAX_SELL_STACKS_PER_CLICK then
+        local meta = sellMap[hit.itemId]
+        local slotVal = (meta and (meta.sellPrice or meta.vendorEach) or 0) * (hit.count or 1)
+        totalCopper = totalCopper + slotVal
+        slots[#slots + 1] = {
+          bag = hit.bag,
+          slot = hit.slot,
+          itemId = hit.itemId,
+          name = meta and meta.name or ("Item " .. tostring(hit.itemId)),
+          count = hit.count or 1,
+          valueCopper = slotVal,
+        }
+      else
+        extraStacks = extraStacks + 1
+      end
+    end
+  end
+  return slots, totalCopper, extraStacks
+end
+
+local function executeMerchantSell()
+  if merchantSellLocked or #merchantSellSlots == 0 then
+    return
+  end
+  merchantSellLocked = true
+  local batch = merchantSellSlots
+  local totalVal = merchantSellTotalCopper
+  merchantSellSlots = {}
+  merchantSellTotalCopper = 0
+  local soldStacks = 0
+  for i = 1, #batch do
+    local s = batch[i]
+    if useContainerSlot(s.bag, s.slot) then
+      soldStacks = soldStacks + 1
+    end
+  end
+  if ns.Print and soldStacks > 0 then
+    local extraNote = merchantSellExtraStacks > 0
+      and string.format(" (%d more stacks left — click again)", merchantSellExtraStacks)
+      or ""
+    ns.Print(string.format(
+      "Sold %d crafted stack%s for ~%s (all %d in Buyback tab)%s.",
+      soldStacks,
+      soldStacks == 1 and "" or "s",
+      ns.Pricing.FormatCopperPlain(totalVal),
+      soldStacks,
+      extraNote
+    ))
+  end
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.45, function()
+      merchantSellLocked = false
+      if isMerchantVisible and ns.lastResult then
+        AHDrawer.RefreshMerchantBar(ns.lastResult)
+      end
+    end)
+  else
+    merchantSellLocked = false
+  end
+end
+
 local function ensureMerchantBar()
   if merchantBar or not CreateFrame then
     return merchantBar
   end
   merchantBar = makeBox("Frame", "ForeverCraftMerchantBar", UIParent)
-  merchantBar:SetSize(336, 30)
+  merchantBar:SetSize(336, 32)
   merchantBar:SetFrameStrata("HIGH")
   merchantBar:SetFrameLevel(20)
   merchantBar:EnableMouse(true)
   stylePanel(merchantBar, C.bgCanvas, C.borderAu)
 
   local lbl = merchantBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  applyCompactFont(lbl, 10.5)
+  applyCompactFont(lbl, 10)
   lbl:SetPoint("LEFT", 8, 0)
-  lbl:SetPoint("RIGHT", -118, 0)
   lbl:SetJustifyH("LEFT")
   lbl:SetWordWrap(false)
   merchantBar.label = lbl
@@ -1001,22 +1152,53 @@ local function ensureMerchantBar()
   local closeBtn = makeBtn(merchantBar, 18, 18, "X", function()
     merchantDismissed = true
     merchantBar:Hide()
-  end, "Dismiss vendor buy bar for this visit")
+  end, "Dismiss vendor bar for this visit")
   closeBtn:SetPoint("RIGHT", -4, 0)
   merchantBar.closeBtn = closeBtn
 
-  local buyBtn = makeBtn(merchantBar, 88, 22, "Buy Missing", executeMerchantBuy, "Buy exact remaining Forever Craft supplies from this vendor")
+  local sellBtn = makeBtn(merchantBar, 114, 22, "Sell Crafts", executeMerchantSell, "Sell crafted vendor-trash outputs (max 12 stacks per click so 100% stay in Buyback; skips bags, bound, enchanted, and kept items)")
+  sellBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+  sellBtn:SetStyle(C.bgEmerald, C.borderEm, C.emerald)
+  sellBtn:Hide()
+  merchantBar.sellBtn = sellBtn
+
+  local buyBtn = makeBtn(merchantBar, 92, 22, "Buy Missing", executeMerchantBuy, "Buy exact remaining Forever Craft supplies from this vendor")
   buyBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
   buyBtn:SetStyle(C.bgGold, C.borderAu, C.gold)
+  buyBtn:Hide()
   merchantBar.buyBtn = buyBtn
 
   merchantBar:SetScript("OnEnter", function(self)
-    if GameTooltip and #merchantMatches > 0 then
+    if GameTooltip and (#merchantMatches > 0 or #merchantSellSlots > 0) then
       GameTooltip:SetOwner(self, "ANCHOR_TOP")
-      GameTooltip:AddLine("Forever Craft Vendor Supplies", 0.95, 0.79, 0.36)
-      for i = 1, #merchantMatches do
-        local m = merchantMatches[i]
-        GameTooltip:AddLine(string.format("%dx %s", m.buyQty, m.name), 0.9, 0.92, 0.96)
+      if #merchantMatches > 0 then
+        GameTooltip:AddLine("Forever Craft: Buy Supplies", 0.95, 0.79, 0.36)
+        for i = 1, #merchantMatches do
+          local m = merchantMatches[i]
+          GameTooltip:AddLine(string.format("  %dx %s", m.buyQty, m.name), 0.9, 0.92, 0.96)
+        end
+      end
+      if #merchantSellSlots > 0 then
+        if #merchantMatches > 0 then GameTooltip:AddLine(" ") end
+        GameTooltip:AddLine(string.format("Forever Craft: Sell Phase Crafts (%d stacks)", #merchantSellSlots), 0.20, 0.83, 0.60)
+        local byName = {}
+        local order = {}
+        for i = 1, #merchantSellSlots do
+          local s = merchantSellSlots[i]
+          if not byName[s.name] then
+            byName[s.name] = { qty = 0, val = 0 }
+            order[#order + 1] = s.name
+          end
+          byName[s.name].qty = byName[s.name].qty + s.count
+          byName[s.name].val = byName[s.name].val + s.valueCopper
+        end
+        for i = 1, #order do
+          local n = order[i]
+          GameTooltip:AddLine(string.format("  %dx %s (+%s)", byName[n].qty, n, ns.Pricing.FormatCopperPlain(byName[n].val)), 0.85, 0.95, 0.90)
+        end
+        if merchantSellExtraStacks > 0 then
+          GameTooltip:AddLine(string.format("  (+%d more stacks ready for next click — 12-stack Buyback cap)", merchantSellExtraStacks), 0.75, 0.80, 0.88)
+        end
       end
       GameTooltip:Show()
     end
@@ -1040,7 +1222,12 @@ function AHDrawer.RefreshMerchantBar(result)
   local matches, totalCopper = scanMerchantMatches(result)
   merchantMatches = matches
   merchantTotalCopper = totalCopper
-  if #matches == 0 then
+  local sellSlots, sellCopper, extraStacks = AHDrawer.CollectMerchantSellItems(result)
+  merchantSellSlots = sellSlots
+  merchantSellTotalCopper = sellCopper
+  merchantSellExtraStacks = extraStacks
+
+  if #matches == 0 and #sellSlots == 0 then
     if merchantBar then
       merchantBar:Hide()
     end
@@ -1053,19 +1240,370 @@ function AHDrawer.RefreshMerchantBar(result)
   bar:ClearAllPoints()
   if MerchantFrame then
     bar:SetPoint("BOTTOMLEFT", MerchantFrame, "TOPLEFT", 0, 4)
+    local mw = MerchantFrame.GetWidth and MerchantFrame:GetWidth() or 336
+    bar:SetWidth(math.max(336, math.min(440, mw)))
   else
     bar:SetPoint("CENTER", UIParent, "CENTER", 0, 200)
   end
 
-  local parts = {}
-  for i = 1, math.min(2, #matches) do
-    parts[#parts + 1] = string.format("%dx %s", matches[i].buyQty, matches[i].name)
+  local leftAnchorBtn = bar.closeBtn
+  if #sellSlots > 0 then
+    local sellLbl = string.format("Sell %d (+%s)", #sellSlots, ns.Pricing.FormatCopperPlain(sellCopper))
+    bar.sellBtn.label:SetText(sellLbl)
+    bar.sellBtn:ClearAllPoints()
+    bar.sellBtn:SetPoint("RIGHT", leftAnchorBtn, "LEFT", -4, 0)
+    bar.sellBtn:Show()
+    leftAnchorBtn = bar.sellBtn
+  else
+    bar.sellBtn:Hide()
   end
-  if #matches > 2 then
-    parts[#parts + 1] = string.format("+%d more", #matches - 2)
+
+  if #matches > 0 then
+    bar.buyBtn.label:SetText("Buy (" .. ns.Pricing.FormatCopperPlain(totalCopper) .. ")")
+    bar.buyBtn:ClearAllPoints()
+    bar.buyBtn:SetPoint("RIGHT", leftAnchorBtn, "LEFT", -4, 0)
+    bar.buyBtn:Show()
+    leftAnchorBtn = bar.buyBtn
+  else
+    bar.buyBtn:Hide()
   end
-  bar.label:SetText("|cfff2c95cFC:|r " .. table.concat(parts, ", "))
-  bar.buyBtn.label:SetText("Buy (" .. ns.Pricing.FormatCopperPlain(totalCopper) .. ")")
+
+  bar.label:ClearAllPoints()
+  bar.label:SetPoint("LEFT", 8, 0)
+  bar.label:SetPoint("RIGHT", leftAnchorBtn, "LEFT", -6, 0)
+
+  if #matches > 0 and #sellSlots > 0 then
+    bar.label:SetText(string.format("|cfff2c95cFC:|r %d buy · %d sell", #matches, #sellSlots))
+  elseif #matches > 0 then
+    local parts = {}
+    for i = 1, math.min(2, #matches) do
+      parts[#parts + 1] = string.format("%dx %s", matches[i].buyQty, matches[i].name)
+    end
+    if #matches > 2 then parts[#parts + 1] = string.format("+%d", #matches - 2) end
+    bar.label:SetText("|cfff2c95cFC:|r " .. table.concat(parts, ", "))
+  else
+    local extraTag = extraStacks > 0 and string.format(" (+%d)", extraStacks) or ""
+    bar.label:SetText(string.format("|cff34d399FC Sell:|r %d stack%s%s", #sellSlots, #sellSlots == 1 and "" or "s", extraTag))
+  end
+  bar:Show()
+end
+
+----------------------------------------------------------------------
+-- BANK FRAME 1-CLICK WITHDRAW PHASE MATS BAR
+----------------------------------------------------------------------
+function AHDrawer.CollectBankWithdrawSlots(result)
+  local out = {}
+  if not result or not ns.PlayerSync or not ns.PlayerSync.FindBankSlotsForItems then
+    return out
+  end
+  local bagCounts = ns.PlayerSync.GetBagCounts and ns.PlayerSync.GetBagCounts() or {}
+  local ahList, vendorList = nil, nil
+  if ns.GetActiveShoppingLists then
+    ahList, vendorList = ns.GetActiveShoppingLists(result)
+  else
+    ahList = result.ahShoppingList or {}
+    vendorList = result.vendorShoppingList or {}
+  end
+
+  local neededInBags = {}
+  local namesById = {}
+  local function addMissing(list)
+    if not list then return end
+    for i = 1, #list do
+      local it = list[i]
+      local inBags = bagCounts[it.itemId] or 0
+      local short = math.max(0, (it.quantity or 0) - inBags)
+      if short > 0 then
+        neededInBags[it.itemId] = (neededInBags[it.itemId] or 0) + short
+        namesById[it.itemId] = it.name
+      end
+    end
+  end
+  addMissing(ahList)
+  addMissing(vendorList)
+  if next(neededInBags) == nil then
+    return out
+  end
+
+  local bankHits = ns.PlayerSync.FindBankSlotsForItems(neededInBags)
+  local remainingNeed = {}
+  for id, qty in pairs(neededInBags) do remainingNeed[id] = qty end
+  local freeSlots = ns.PlayerSync.GetFreeBagSlots and ns.PlayerSync.GetFreeBagSlots() or 24
+
+  for i = 1, #bankHits do
+    local hit = bankHits[i]
+    if remainingNeed[hit.itemId] and remainingNeed[hit.itemId] > 0 and #out < freeSlots then
+      out[#out + 1] = {
+        bag = hit.bag,
+        slot = hit.slot,
+        itemId = hit.itemId,
+        name = namesById[hit.itemId] or ("Item " .. tostring(hit.itemId)),
+        count = hit.count,
+      }
+      remainingNeed[hit.itemId] = remainingNeed[hit.itemId] - hit.count
+    end
+  end
+  return out
+end
+
+local function executeBankWithdraw()
+  if #bankWithdrawSlots == 0 then
+    return
+  end
+  local batch = bankWithdrawSlots
+  bankWithdrawSlots = {}
+  local moved = 0
+  for i = 1, #batch do
+    if useContainerSlot(batch[i].bag, batch[i].slot) then
+      moved = moved + 1
+    end
+  end
+  if ns.Print and moved > 0 then
+    ns.Print(string.format("Withdrew %d reagent stack%s from Bank.", moved, moved == 1 and "" or "s"))
+  end
+end
+
+local function ensureBankBar()
+  if bankBar or not CreateFrame then
+    return bankBar
+  end
+  bankBar = makeBox("Frame", "ForeverCraftBankBar", UIParent)
+  bankBar:SetSize(360, 32)
+  bankBar:SetFrameStrata("HIGH")
+  bankBar:SetFrameLevel(20)
+  bankBar:EnableMouse(true)
+  stylePanel(bankBar, C.bgCanvas, C.borderEm)
+
+  local lbl = bankBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  applyCompactFont(lbl, 10)
+  lbl:SetPoint("LEFT", 8, 0)
+  lbl:SetPoint("RIGHT", -154, 0)
+  lbl:SetJustifyH("LEFT")
+  lbl:SetWordWrap(false)
+  bankBar.label = lbl
+
+  local closeBtn = makeBtn(bankBar, 18, 18, "X", function()
+    bankDismissed = true
+    bankBar:Hide()
+  end, "Dismiss bank withdraw bar")
+  closeBtn:SetPoint("RIGHT", -4, 0)
+
+  local withdrawBtn = makeBtn(bankBar, 124, 22, "Withdraw Mats", executeBankWithdraw, "Withdraw reagents needed for your active Forever Craft phase from your Bank")
+  withdrawBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+  withdrawBtn:SetStyle(C.bgEmerald, C.borderEm, C.emerald)
+  bankBar.withdrawBtn = withdrawBtn
+
+  bankBar:Hide()
+  return bankBar
+end
+
+function AHDrawer.RefreshBankBar(result)
+  if not isBankVisible or bankDismissed then
+    if bankBar then bankBar:Hide() end
+    return
+  end
+  local slots = AHDrawer.CollectBankWithdrawSlots(result)
+  bankWithdrawSlots = slots
+  if #slots == 0 then
+    if bankBar then bankBar:Hide() end
+    return
+  end
+  local bar = ensureBankBar()
+  if not bar then return end
+  bar:ClearAllPoints()
+  if BankFrame then
+    bar:SetPoint("BOTTOMLEFT", BankFrame, "TOPLEFT", 0, 4)
+  else
+    bar:SetPoint("CENTER", UIParent, "CENTER", 0, 200)
+  end
+  bar.label:SetText(string.format("|cff34d399FC Bank:|r %d needed stack%s found", #slots, #slots == 1 and "" or "s"))
+  bar.withdrawBtn.label:SetText(string.format("Withdraw (%d)", #slots))
+  bar:Show()
+end
+
+----------------------------------------------------------------------
+-- MAIL FRAME 1-CLICK ATTACH MATS FOR ALT / ATTACH DE GREENS BAR
+----------------------------------------------------------------------
+function AHDrawer.CollectMailAttachments(result)
+  local altPlan = nil
+  local deSlots = {}
+  if not ns.PlayerSync or not ns.PlayerSync.FindBagSlotsForItems then
+    return altPlan, deSlots
+  end
+
+  -- 1. Check if another character on this realm+faction needs mats currently in OUR bags
+  local rfKey = ns.PlayerSync.GetRealmFactionKey and ns.PlayerSync.GetRealmFactionKey() or "default"
+  local me = ns.PlayerSync.GetCurrentCharacterName and ns.PlayerSync.GetCurrentCharacterName() or "Player"
+  local routes = ForeverCraftDB and ForeverCraftDB.altActiveRoutes and ForeverCraftDB.altActiveRoutes[rfKey]
+  if type(routes) == "table" then
+    local bestAlt, bestSlots = nil, nil
+    for charName, rec in pairs(routes) do
+      if charName ~= me and type(rec) == "table" and type(rec.needed) == "table" and next(rec.needed) ~= nil then
+        local hits = ns.PlayerSync.FindBagSlotsForItems(rec.needed)
+        local valid = {}
+        local remNeed = {}
+        for id, info in pairs(rec.needed) do remNeed[id] = info.qty or 0 end
+        for i = 1, #hits do
+          local h = hits[i]
+          if not h.isLocked and not h.isBound and remNeed[h.itemId] and remNeed[h.itemId] > 0 and #valid < MAX_MAIL_ATTACHMENTS then
+            valid[#valid + 1] = h
+            remNeed[h.itemId] = remNeed[h.itemId] - h.count
+          end
+        end
+        if #valid > 0 and (not bestSlots or #valid > #bestSlots) then
+          bestAlt = charName
+          bestSlots = valid
+        end
+      end
+    end
+    if bestAlt and bestSlots then
+      altPlan = { recipient = bestAlt, slots = bestSlots }
+    end
+  end
+
+  -- 2. Check if THIS character has crafted DE-disposition items in bags ready to mail to an Enchanter
+  if result and result.steps then
+    local deMap = {}
+    for i = 1, #result.steps do
+      local st = result.steps[i]
+      if st.resultItemId and (st.resaleSource == "de" or st.disposition == "de") then
+        deMap[st.resultItemId] = true
+      end
+    end
+    if next(deMap) ~= nil then
+      local hits = ns.PlayerSync.FindBagSlotsForItems(deMap)
+      for i = 1, #hits do
+        local h = hits[i]
+        if not h.isLocked and not h.isBound and not h.hasEnchant and #deSlots < MAX_MAIL_ATTACHMENTS then
+          deSlots[#deSlots + 1] = h
+        end
+      end
+    end
+  end
+
+  return altPlan, deSlots
+end
+
+local function attachSlotsToSendMail(recipient, subject, slots)
+  if not slots or #slots == 0 then
+    return
+  end
+  if MailFrameTab_OnClick and MailFrameTab2 then
+    pcall(MailFrameTab_OnClick, MailFrameTab2, 2)
+  end
+  if recipient and SendMailNameEditBox and SendMailNameEditBox.SetText then
+    pcall(SendMailNameEditBox.SetText, SendMailNameEditBox, recipient)
+  end
+  if subject and SendMailSubjectEditBox and SendMailSubjectEditBox.SetText then
+    local cur = SendMailSubjectEditBox.GetText and SendMailSubjectEditBox:GetText() or ""
+    if cur == "" then
+      pcall(SendMailSubjectEditBox.SetText, SendMailSubjectEditBox, subject)
+    end
+  end
+  local attached = 0
+  for i = 1, math.min(MAX_MAIL_ATTACHMENTS, #slots) do
+    if useContainerSlot(slots[i].bag, slots[i].slot) then
+      attached = attached + 1
+    end
+  end
+  if ns.Print and attached > 0 then
+    ns.Print(string.format("Attached %d stack%s to mail%s.", attached, attached == 1 and "" or "s", recipient and (" for " .. recipient) or ""))
+  end
+end
+
+local function ensureMailBar()
+  if mailBar or not CreateFrame then
+    return mailBar
+  end
+  mailBar = makeBox("Frame", "ForeverCraftMailBar", UIParent)
+  mailBar:SetSize(340, 32)
+  mailBar:SetFrameStrata("HIGH")
+  mailBar:SetFrameLevel(20)
+  mailBar:EnableMouse(true)
+  stylePanel(mailBar, C.bgCanvas, C.borderHi)
+
+  local lbl = mailBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  applyCompactFont(lbl, 10)
+  lbl:SetPoint("LEFT", 8, 0)
+  lbl:SetJustifyH("LEFT")
+  lbl:SetWordWrap(false)
+  mailBar.label = lbl
+
+  local closeBtn = makeBtn(mailBar, 18, 18, "X", function()
+    mailDismissed = true
+    mailBar:Hide()
+  end, "Dismiss mail helper bar")
+  closeBtn:SetPoint("RIGHT", -4, 0)
+  mailBar.closeBtn = closeBtn
+
+  local deBtn = makeBtn(mailBar, 114, 22, "Attach DE", function()
+    attachSlotsToSendMail(nil, "Forever Craft DE Greens", mailDeSlots)
+  end, "Attach up to 12 crafted DE items to Send Mail")
+  deBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+  deBtn:SetStyle(C.bgActive, C.borderHi, C.textMain)
+  deBtn:Hide()
+  mailBar.deBtn = deBtn
+
+  local altBtn = makeBtn(mailBar, 132, 22, "Attach Mats", function()
+    if mailAltPlan then
+      attachSlotsToSendMail(mailAltPlan.recipient, "Forever Craft Mats", mailAltPlan.slots)
+    end
+  end, "Switch to Send Mail, fill your crafter alt's name, and attach up to 12 needed reagent stacks")
+  altBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+  altBtn:SetStyle(C.bgGold, C.borderAu, C.gold)
+  altBtn:Hide()
+  mailBar.altBtn = altBtn
+
+  mailBar:Hide()
+  return mailBar
+end
+
+function AHDrawer.RefreshMailBar(result)
+  if not isMailVisible or mailDismissed then
+    if mailBar then mailBar:Hide() end
+    return
+  end
+  local altPlan, deSlots = AHDrawer.CollectMailAttachments(result)
+  mailAltPlan = altPlan
+  mailDeSlots = deSlots
+  if not altPlan and #deSlots == 0 then
+    if mailBar then mailBar:Hide() end
+    return
+  end
+  local bar = ensureMailBar()
+  if not bar then return end
+  bar:ClearAllPoints()
+  if MailFrame then
+    bar:SetPoint("BOTTOMLEFT", MailFrame, "TOPLEFT", 0, 4)
+  else
+    bar:SetPoint("CENTER", UIParent, "CENTER", 0, 200)
+  end
+
+  local leftAnchor = bar.closeBtn
+  if #deSlots > 0 then
+    bar.deBtn.label:SetText(string.format("Attach DE (%d)", #deSlots))
+    bar.deBtn:ClearAllPoints()
+    bar.deBtn:SetPoint("RIGHT", leftAnchor, "LEFT", -4, 0)
+    bar.deBtn:Show()
+    leftAnchor = bar.deBtn
+  else
+    bar.deBtn:Hide()
+  end
+
+  if altPlan then
+    bar.altBtn.label:SetText(string.format("For %s (%d)", altPlan.recipient:sub(1, 9), #altPlan.slots))
+    bar.altBtn:ClearAllPoints()
+    bar.altBtn:SetPoint("RIGHT", leftAnchor, "LEFT", -4, 0)
+    bar.altBtn:Show()
+    leftAnchor = bar.altBtn
+  else
+    bar.altBtn:Hide()
+  end
+
+  bar.label:ClearAllPoints()
+  bar.label:SetPoint("LEFT", 8, 0)
+  bar.label:SetPoint("RIGHT", leftAnchor, "LEFT", -6, 0)
+  bar.label:SetText("|cfff2c95cFC Mail:|r Ready")
   bar:Show()
 end
 
@@ -1105,6 +1643,11 @@ function AHDrawer.Init()
   ns.SafeRegisterEvent(eventFrame, "COMMODITY_PURCHASE_FAILED")
   ns.SafeRegisterEvent(eventFrame, "MERCHANT_SHOW")
   ns.SafeRegisterEvent(eventFrame, "MERCHANT_CLOSED")
+  ns.SafeRegisterEvent(eventFrame, "BANKFRAME_OPENED")
+  ns.SafeRegisterEvent(eventFrame, "BANKFRAME_CLOSED")
+  ns.SafeRegisterEvent(eventFrame, "PLAYERBANKSLOTS_CHANGED")
+  ns.SafeRegisterEvent(eventFrame, "MAIL_SHOW")
+  ns.SafeRegisterEvent(eventFrame, "MAIL_CLOSED")
 
   eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "AUCTION_HOUSE_SHOW" then
@@ -1255,6 +1798,7 @@ function AHDrawer.Init()
       isMerchantVisible = true
       merchantDismissed = false
       merchantBuyLocked = false
+      merchantSellLocked = false
       if not ns.lastResult and ns.RecomputeAndRender then
         ns.RecomputeAndRender()
       end
@@ -1263,10 +1807,45 @@ function AHDrawer.Init()
       isMerchantVisible = false
       merchantDismissed = false
       merchantBuyLocked = false
+      merchantSellLocked = false
       merchantMatches = {}
       merchantTotalCopper = 0
+      merchantSellSlots = {}
+      merchantSellTotalCopper = 0
+      merchantSellExtraStacks = 0
       if merchantBar then
         merchantBar:Hide()
+      end
+    elseif event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" then
+      isBankVisible = true
+      if event == "BANKFRAME_OPENED" then
+        bankDismissed = false
+      end
+      if not ns.lastResult and ns.RecomputeAndRender then
+        ns.RecomputeAndRender()
+      end
+      AHDrawer.RefreshBankBar(ns.lastResult)
+    elseif event == "BANKFRAME_CLOSED" then
+      isBankVisible = false
+      bankDismissed = false
+      bankWithdrawSlots = {}
+      if bankBar then
+        bankBar:Hide()
+      end
+    elseif event == "MAIL_SHOW" then
+      isMailVisible = true
+      mailDismissed = false
+      if not ns.lastResult and ns.RecomputeAndRender then
+        ns.RecomputeAndRender()
+      end
+      AHDrawer.RefreshMailBar(ns.lastResult)
+    elseif event == "MAIL_CLOSED" then
+      isMailVisible = false
+      mailDismissed = false
+      mailAltPlan = nil
+      mailDeSlots = {}
+      if mailBar then
+        mailBar:Hide()
       end
     end
   end)

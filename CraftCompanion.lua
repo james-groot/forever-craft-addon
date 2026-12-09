@@ -493,15 +493,39 @@ local function ensureMiniFrame()
   end, "Open full Forever Craft window")
   fullBtn:SetPoint("RIGHT", closeBtn, "LEFT", -3, 0)
 
+  -- Phase & stage strip (22px, shown right below header)
+  local stageBg = makeBox("Frame", nil, miniFrame)
+  stageBg:SetPoint("TOPLEFT", 6, -28)
+  stageBg:SetPoint("TOPRIGHT", -6, -28)
+  stageBg:SetHeight(16)
+  stylePanel(stageBg, C.bgInset, C.border)
+  miniFrame.stageBg = stageBg
+
+  local stageFill = stageBg:CreateTexture(nil, "ARTWORK")
+  stageFill:SetPoint("TOPLEFT", 1, -1)
+  stageFill:SetPoint("BOTTOMLEFT", 1, 1)
+  stageFill:SetWidth(1)
+  stageFill:SetColorTexture(C.emerald[1], C.emerald[2], C.emerald[3], 0.25)
+  miniFrame.stageFill = stageFill
+
+  local stageTxt = stageBg:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  applyCompactFont(stageTxt, 9.5)
+  stageTxt:SetPoint("LEFT", 6, 0)
+  stageTxt:SetPoint("RIGHT", -6, 0)
+  stageTxt:SetJustifyH("LEFT")
+  stageTxt:SetWordWrap(false)
+  stageTxt:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
+  miniFrame.stageTxt = stageTxt
+
   -- Current Step row
   local curBar = miniFrame:CreateTexture(nil, "OVERLAY")
   curBar:SetSize(3, 34)
-  curBar:SetPoint("TOPLEFT", 6, -30)
+  curBar:SetPoint("TOPLEFT", 6, -49)
   curBar:SetColorTexture(C.gold[1], C.gold[2], C.gold[3], 1)
 
   local curTitle = miniFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   applyCompactFont(curTitle, 11)
-  curTitle:SetPoint("TOPLEFT", 14, -30)
+  curTitle:SetPoint("TOPLEFT", 14, -49)
   curTitle:SetWidth(182)
   curTitle:SetJustifyH("LEFT")
   curTitle:SetWordWrap(false)
@@ -509,7 +533,7 @@ local function ensureMiniFrame()
 
   local curSub = miniFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   applyCompactFont(curSub, 10)
-  curSub:SetPoint("TOPLEFT", 14, -46)
+  curSub:SetPoint("TOPLEFT", 14, -65)
   curSub:SetWidth(182)
   curSub:SetJustifyH("LEFT")
   curSub:SetWordWrap(false)
@@ -524,21 +548,21 @@ local function ensureMiniFrame()
       end
     end
   end, "Select current step recipe in open profession window")
-  selBtn:SetPoint("TOPRIGHT", -6, -34)
+  selBtn:SetPoint("TOPRIGHT", -6, -53)
   selBtn:SetStyle(C.bgGold, C.borderAu, C.gold)
   miniFrame.selBtn = selBtn
 
   -- Divider
   local div = miniFrame:CreateTexture(nil, "ARTWORK")
   div:SetHeight(1)
-  div:SetPoint("TOPLEFT", 6, -68)
-  div:SetPoint("TOPRIGHT", -6, -68)
+  div:SetPoint("TOPLEFT", 6, -87)
+  div:SetPoint("TOPRIGHT", -6, -87)
   div:SetColorTexture(C.border[1], C.border[2], C.border[3], 1)
 
   -- Next Step row
   local nextTxt = miniFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   applyCompactFont(nextTxt, 10)
-  nextTxt:SetPoint("TOPLEFT", 10, -75)
+  nextTxt:SetPoint("TOPLEFT", 10, -94)
   nextTxt:SetWidth(212)
   nextTxt:SetJustifyH("LEFT")
   nextTxt:SetWordWrap(false)
@@ -551,7 +575,7 @@ local function ensureMiniFrame()
       ns.Waypoints.PinTrainer(miniFrame._pinTrainer, fac, IsShiftKeyDown and IsShiftKeyDown())
     end
   end, "Pin trainer waypoint (Shift-click for boat/zeppelin hub)")
-  pinBtn:SetPoint("TOPRIGHT", -6, -73)
+  pinBtn:SetPoint("TOPRIGHT", -6, -92)
   pinBtn:SetStyle(C.bgInset, C.borderAu, C.gold)
   pinBtn:Hide()
   miniFrame.pinBtn = pinBtn
@@ -654,12 +678,27 @@ local function ensureCraftBar()
   closeBtn:SetPoint("TOPRIGHT", -5, -4)
   craftBar.closeBtn = closeBtn
 
-  local selBtn = makeBtn(craftBar, 52, 18, "Select", function()
+  local craftBtn = makeBtn(craftBar, 54, 18, "Craft", function()
+    if inCombat() or not craftBar._curStep or not ns.PlayerSync then
+      return
+    end
+    local st = craftBar._curStep
+    local bagCan = ns.PlayerSync.GetCraftableFromBags(st.materials) or 0
+    local targetQty = (st.crafts or 1) + (st.extraCrafted or 0)
+    local count = math.max(1, math.min(bagCan > 0 and bagCan or 1, targetQty))
+    ns.PlayerSync.CraftRecipe(st.recipeName, st.recipeId, count)
+  end, "1-click hardware Craft for the active Forever Craft step (auto-selects and crafts from bags)")
+  craftBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+  craftBtn:SetStyle(C.bgEmerald, C.borderEm, C.emerald)
+  craftBtn:Hide()
+  craftBar.craftBtn = craftBtn
+
+  local selBtn = makeBtn(craftBar, 48, 18, "Select", function()
     if craftBar._curStep and ns.PlayerSync then
       ns.PlayerSync.SelectTradeSkillByName(craftBar._curStep.recipeName, craftBar._curStep.recipeId)
     end
   end, "Jump directly to the current Forever Craft step recipe")
-  selBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+  selBtn:SetPoint("RIGHT", craftBtn, "LEFT", -4, 0)
   selBtn:SetStyle(C.bgGold, C.borderAu, C.gold)
   craftBar.selBtn = selBtn
 
@@ -674,7 +713,7 @@ local function ensureCraftBar()
   pinBtn:Hide()
   craftBar.pinBtn = pinBtn
 
-  topTxt:SetPoint("RIGHT", stopBtn, "LEFT", -6, 0)
+  topTxt:SetPoint("RIGHT", pinBtn, "LEFT", -6, 0)
 
   local botTxt = craftBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   applyCompactFont(botTxt, 10)
@@ -833,7 +872,10 @@ function CraftCompanion.OnTradeSkillClosed()
 end
 
 function CraftCompanion.Refresh(result)
-  if not result then
+  if not result or not ns.DataPackLoaded then
+    if craftBar and not inCombat() then
+      craftBar:Hide()
+    end
     return
   end
   local opts = result.options
@@ -883,7 +925,59 @@ function CraftCompanion.Refresh(result)
       miniFrame._curStep = curStep
       miniFrame._pinTrainer = pinTrainer
       miniFrame._alert = activeAlert
-      miniFrame.title:SetText(string.format("|cfff2c95cFC|r · %s |cff34d399%s|r", pName, skillLabel))
+      local lockTag = result.isLocked and " |cff34d399[L]|r" or ""
+      miniFrame.title:SetText(string.format("|cfff2c95cFC|r · %s |cff34d399%s|r%s", pName, skillLabel, lockTag))
+
+      -- Compute guided stage progress (Buy -> Train -> Craft -> Vendor)
+      if miniFrame.stageTxt then
+        local activePhase, pIdx, pCount = nil, 1, 1
+        if ns.GetActivePhase then
+          activePhase, pIdx, pCount = ns.GetActivePhase(result)
+        end
+        local ahList, vendorList = nil, nil
+        if ns.GetActiveShoppingLists then
+          ahList, vendorList = ns.GetActiveShoppingLists(result)
+        end
+        local remBuy = 0
+        local function countRem(list)
+          if not list then return end
+          for i = 1, #list do
+            local eff = ns.GetEffectiveShoppingItem and ns.GetEffectiveShoppingItem(list[i])
+            if eff and not eff.isDone then remBuy = remBuy + 1 end
+          end
+        end
+        countRem(ahList)
+        countRem(vendorList)
+        local sellReady = 0
+        if ns.AHDrawer and ns.AHDrawer.CollectMerchantSellItems then
+          local sSlots = ns.AHDrawer.CollectMerchantSellItems(result)
+          sellReady = sSlots and #sSlots or 0
+        end
+
+        local stageLabel
+        if curAct and curAct.kind == "trainer" then
+          stageLabel = "|cfff2c95cStage: Visit Trainer|r"
+        elseif remBuy > 0 then
+          stageLabel = string.format("|cfff2c95cStage: Buy %d mat%s|r", remBuy, remBuy == 1 and "" or "s")
+        elseif curStep then
+          stageLabel = "|cff34d399Stage: Craft|r"
+        elseif sellReady > 0 then
+          stageLabel = string.format("|cff34d399Stage: Vendor %d stack%s|r", sellReady, sellReady == 1 and "" or "s")
+        else
+          stageLabel = "|cff34d399Stage: Complete|r"
+        end
+        local phasePrefix = (pCount > 1 and activePhase)
+          and string.format("P%d/%d (%d->%d) · ", pIdx, pCount, activePhase.fromSkill, activePhase.toSkill)
+          or ""
+        miniFrame.stageTxt:SetText(phasePrefix .. stageLabel)
+
+        if miniFrame.stageFill then
+          local span = math.max(1, (opts.toSkill or 300) - (opts.fromSkill or 1))
+          local curS = liveSkill or opts.fromSkill or 1
+          local pct = math.max(0.02, math.min(1, (curS - (opts.fromSkill or 1)) / span))
+          miniFrame.stageFill:SetWidth(math.max(2, math.floor(266 * pct)))
+        end
+      end
 
       local isCurTrainer = (curAct and curAct.kind == "trainer")
       if isCurTrainer then
@@ -915,9 +1009,9 @@ function CraftCompanion.Refresh(result)
       if pinTrainer then
         miniFrame.pinBtn:ClearAllPoints()
         if isCurTrainer then
-          miniFrame.pinBtn:SetPoint("TOPRIGHT", -6, -34)
+          miniFrame.pinBtn:SetPoint("TOPRIGHT", -6, -53)
         else
-          miniFrame.pinBtn:SetPoint("TOPRIGHT", -6, -73)
+          miniFrame.pinBtn:SetPoint("TOPRIGHT", -6, -92)
         end
         miniFrame.pinBtn:Show()
         if ns.Waypoints then
@@ -930,7 +1024,7 @@ function CraftCompanion.Refresh(result)
       end
 
       if activeAlert then
-        miniFrame:SetHeight(118)
+        miniFrame:SetHeight(138)
         if activeAlert.kind == "stopped" then
           miniFrame.alertTxt:SetText("|cff34d399" .. activeAlert.text .. "|r")
           miniFrame.rescueBtn:Hide()
@@ -951,7 +1045,7 @@ function CraftCompanion.Refresh(result)
           if miniFrame.secureStopBtn then miniFrame.secureStopBtn:Hide() end
         end
       else
-        miniFrame:SetHeight(98)
+        miniFrame:SetHeight(118)
         miniFrame.alertTxt:SetText("")
         miniFrame.rescueBtn:Hide()
         if miniFrame.secureStopBtn then miniFrame.secureStopBtn:Hide() end
@@ -986,32 +1080,47 @@ function CraftCompanion.Refresh(result)
     bar._alert = activeAlert
 
     local showSel = false
+    local showCraft = false
     if curAct and curAct.kind == "trainer" then
       bar.topTxt:SetText(string.format("|cfff2c95cFC TRAIN:|r %s - %s (%s)", curAct.title, curAct.trainer.name, curAct.trainer.zone))
       bar.selBtn:Hide()
+      if bar.craftBtn then bar.craftBtn:Hide() end
     elseif curStep then
       local bagCan = ns.PlayerSync and ns.PlayerSync.GetCraftableFromBags(curStep.materials) or 0
       local totalMake = (curStep.crafts or 0) + (curStep.extraCrafted or 0)
       local bagTag = bagCan == 0 and "|cfff2c95c(have 0)|r" or string.format("(have %d)", bagCan)
       bar.topTxt:SetText(string.format("|cfff2c95cFC:|r %s (%d->%d) · Make ~%d %s", curStep.recipeName, curStep.fromSkill, curStep.toSkill, totalMake, bagTag))
+      if bar.craftBtn then
+        if bagCan > 0 then
+          local doQty = math.min(bagCan, totalMake)
+          bar.craftBtn.label:SetText(string.format("Craft %d", doQty))
+          bar.craftBtn:Show()
+          showCraft = true
+        else
+          bar.craftBtn:Hide()
+        end
+      end
+      bar.selBtn:ClearAllPoints()
+      bar.selBtn:SetPoint("RIGHT", showCraft and bar.craftBtn or bar.closeBtn, "LEFT", -4, 0)
       bar.selBtn:Show()
       showSel = true
     else
       bar.topTxt:SetText("|cff34d399FC: Target skill " .. tostring(opts.toSkill) .. " reached!|r")
       bar.selBtn:Hide()
+      if bar.craftBtn then bar.craftBtn:Hide() end
     end
 
     local showPin = pinTrainer ~= nil
     if showPin then
       bar.pinBtn:ClearAllPoints()
-      bar.pinBtn:SetPoint("RIGHT", showSel and bar.selBtn or bar.closeBtn, "LEFT", -4, 0)
+      bar.pinBtn:SetPoint("RIGHT", showSel and bar.selBtn or (showCraft and bar.craftBtn or bar.closeBtn), "LEFT", -4, 0)
       bar.pinBtn:Show()
     else
       bar.pinBtn:Hide()
     end
 
     -- Dynamically anchor topTxt RIGHT to the leftmost visible right-side button
-    local topRightAnchor = showPin and bar.pinBtn or (showSel and bar.selBtn or bar.closeBtn)
+    local topRightAnchor = showPin and bar.pinBtn or (showSel and bar.selBtn or (showCraft and bar.craftBtn or bar.closeBtn))
     bar.topTxt:ClearAllPoints()
     bar.topTxt:SetPoint("TOPLEFT", 10, -6)
     bar.topTxt:SetPoint("RIGHT", topRightAnchor, "LEFT", -6, 0)

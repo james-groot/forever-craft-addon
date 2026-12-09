@@ -1,42 +1,53 @@
-# Forever Craft
+# Forever Craft (Free Open-Source Lua Engine)
 
-Live profession leveling guide & optimizer for **World of Warcraft: Forever** (Classic+, level 60 cap). Calculates the cheapest crafting route for all 8 professions right inside the game using your live Auction House prices and exact WoW: Forever skill-up levels — no companion app, login, or extra addons required.
+Live profession leveling engine & in-game UI for **World of Warcraft: Forever** (Classic+, level 60 cap).
 
-## Quick Start (3 Steps)
-1. **Pick your profession & goal:** Click the golden **FC** minimap button (or type `/fc`). Forever Craft detects your learned professions, skill level, and bags/bank automatically. Pick a target (`1 -> 300`, or an alt cooldown goal like `230 Mooncloth`) and choose **Fastest**, **Balanced**, or **Cheapest**.
-2. **Buy your shopping list:** Visit any Auctioneer, click **Scan AH** for live prices, and use the docked **FC Buy List** (`1. Check Price -> 2. Confirm Buy` per material, with a price-spike guard and 1-click Merchant Buy for vendor thread/vials).
-3. **Craft & follow trainer pins:** Open your profession window — the docked companion bar selects each recipe in 1 click, pins your next trainer with boat/flight directions, and alerts you the moment you hit the skill cap so you stop overcrafting.
+This public repository contains the **100% free, open-source Lua 5.1 addon engine** (`ForeverCraft/`). It ships with zero proprietary recipe, coordinate, or realm-snapshot datasets and loads any compatible `ForeverCraft_Data` pack registered via `_G.ForeverCraft.RegisterDataPack(pack)`.
 
-## Highlights
-- **All 8 Crafting Professions:** Tailoring, Leatherworking, Alchemy, Blacksmithing, Engineering, Enchanting, Cooking, and First Aid — using all `2,177` exact WoW: Forever thresholds and automatic intermediate reuse (Bolts, Blasting Powders, Grinding Stones).
-- **Live Auction House Prices:** Reads prices automatically from **aux / auxForever**, **Auctionator**, or **TSM** if installed, or runs a built-in ~3s **Scan AH** directly at any Auctioneer (with bundled sample prices ready before your first visit).
-- **Clean by Default, Deep When You Want It:** Simple 2-row setup up front; click **Options** anytime for Working Overtime perk (`0/5-5/5`), faction vendor discounts (`0%/-10%/-20%`), green-recipe tolerance, bad-luck mat buffers, AH resale, Disenchant recovery, craft-time weighting, and shareable codes.
-- **Docked AH Buy List & 1-Click Merchant Bar:** 2-click commodity buying, >25% price-spike guard with Skip, in-mail tracking across reloads, Auctionator list export, and 1-click 5-pack-safe vendor mat buying.
-- **Trainer Map Pins & Mini-HUD:** Click **Pin** on any trainer row (or `/fc trainer`) for a native Blizzard map pin + SuperTrack arrow (and TomTom) with flight path, boat, zeppelin, and tram directions. Toggle the draggable Mini-HUD with `/fc mini`.
+## What's Inside the Free Engine (v1.4.0)
+- **Live Route Solver (`Solver.lua`):** Dynamic-programming profession path optimizer with intermediate reuse, Working Overtime perk math, vendor discounts, AH resale, Disenchant valuation, bag-aware sunk-cost pricing, Cashflow Phase partitioning, and Pre-Flight readiness checks.
+- **Route Lock-In & Orphan-Mat Protection (`Core.lua` + `UI.lua`):** Lock your route manually or automatically upon buying materials so filter clicks or AH rescans never silently rewrite your recipe path or strand bought mats; warns with 1-click Undo if an unlocked change drops owned/bought mats.
+- **Low-Gold Cashflow Phases & 1-Click Merchant Bar (`AHDrawer.lua`):** Split heavy routes into bag-safe or budget-capped (`30g` / `50g` / `100g` / `My Gold`) buy -> craft -> vendor loops, with 1-click vendor mat buying and 12-stack Buyback-safe crafted item selling (skipping bags, bound, enchanted, and kept items).
+- **Per-Item Dispositions & AH Skip & Re-Route:** Right-click any craft step to override `Auto / Keep / Vendor / DE / AH`, or click **Re-Route** in the AH Drawer when an item is 0-listed or price-spiked.
+- **Bank, Mailbox & Alt Inventory Sync (`PlayerSync.lua` + `AHDrawer.lua`):** Account-wide same-realm/faction alt inventory sync, 1-click **Withdraw Phase Mats** at the Bank, and 1-click **Attach Mats for Alt / DE Greens** at the Mailbox.
+- **Docked TradeSkill Companion & Mini-HUD (`CraftCompanion.lua`):** 1-click hardware Craft + Select, phase progress tracker, overcraft ding alerts + secure `/stopcasting`, and trainer waypoint pins (`Waypoints.lua`).
+
+## Data Pack API
+A Data Pack addon (such as `ForeverCraft_Data`) registers its dataset with:
+```lua
+_G.ForeverCraft.RegisterDataPack({
+  meta = { ... },          -- professions, trainer milestones, tools, artisan quests
+  routes = { ... },        -- zone routing and transit hubs
+  items = { ... },         -- item metadata table
+  recipes = { ... },       -- recipes grouped by profession slug
+  scanItems = { ... },     -- scan item lists by profession slug
+  prices = { ... },        -- regional starter price snapshots
+})
+```
 
 ## Installation
-1. Download `ForeverCraft.zip` from the latest Release (or the Forever Craft website).
-2. Extract it into your WoW: Forever AddOns directory so `ForeverCraft.toc` sits directly inside a `ForeverCraft` folder (not double-nested, and inside `_forever_`, not `_classic_era_` or `_retail_`):
+1. Place both `ForeverCraft/` (engine) and your `ForeverCraft_Data/` folder inside your WoW: Forever AddOns directory:
    ```text
    <World of Warcraft>/_forever_/Interface/AddOns/ForeverCraft/ForeverCraft.toc
+   <World of Warcraft>/_forever_/Interface/AddOns/ForeverCraft_Data/ForeverCraft_Data.toc
    ```
-3. **Fully quit and relaunch WoW: Forever** (`/reload` alone does not discover newly added addon folders).
-4. Verify **Forever Craft** is checked in the Character Select **AddOns** list, log in, and click the golden **FC** minimap button or type `/fc`.
+2. **Fully quit and relaunch WoW: Forever** (`/reload` alone does not discover newly added addon folders).
+3. Log in and click the **FC** minimap button or type `/fc`.
 
 ## Slash Commands
 | Command | Action |
 | --- | --- |
 | `/fc` or `/forevercraft` | Toggle the Forever Craft window |
+| `/fc lock` / `/fc unlock` | Lock or unlock your active route |
 | `/fc mini` | Toggle the compact floating Mini-HUD |
-| `/fc trainer` | Pin your next trainer waypoint & print flight/boat route |
-| `/fc scan` | Run a live AH scan while at an Auctioneer |
-| `/fc scanprof` | Run a targeted scan of only the active profession's mats |
-| `/fc sync` | Sync current tab skill (if learned) and bags without switching tabs |
+| `/fc trainer` | Pin your next trainer waypoint & print travel directions |
+| `/fc scan` / `/fc scanprof` | Run a full or profession-only live AH scan |
+| `/fc sync` | Sync current tab skill and bags/bank |
 | `/fc export` | Open the `FC1` / `TSM` Import & Export popup |
 | `/fc reset` | Reset saved window, Mini-HUD & minimap button positions |
 
 ## Zero Dependencies
-Forever Craft is pure Lua 5.1 with zero bundled libraries (no Ace3 / LibDBIcon required). Optional live price integration works out of the box if `aux-addon`, `auxForever`, `Auctionator`, or `TradeSkillMaster` is enabled.
+Pure Lua 5.1 with zero bundled libraries (no Ace3 / LibDBIcon). Optional live price bridges work automatically with `aux-addon`, `auxForever`, `Auctionator`, and `TradeSkillMaster`.
 
-## Attribution
-Game data sourced from Blizzard Battle.net API, [Azeroth DB](https://azeroth.wiki/forever/professions), [Forever AH](https://forever-ah.com), and QuestieDB. World of Warcraft is a trademark of Blizzard Entertainment, Inc.
+## License & Attribution
+MIT License. World of Warcraft is a trademark of Blizzard Entertainment, Inc.

@@ -232,6 +232,76 @@ function PlayerSync.GetFirstLearnedProfession()
   return nil, nil
 end
 
+local function getRealmFactionKey()
+  local realm = (GetRealmName and GetRealmName()) or "Unknown"
+  local faction = (UnitFactionGroup and UnitFactionGroup("player")) or "Alliance"
+  return realm .. "-" .. faction
+end
+
+local function getCharName()
+  if UnitName then
+    local ok, n = pcall(UnitName, "player")
+    if ok and type(n) == "string" and n ~= "" then
+      return n
+    end
+  end
+  return "Player"
+end
+
+function PlayerSync.GetCurrentCharacterName()
+  return getCharName()
+end
+
+function PlayerSync.GetRealmFactionKey()
+  return getRealmFactionKey()
+end
+
+function PlayerSync.GetPlayerLevel()
+  if UnitLevel then
+    local ok, lvl = pcall(UnitLevel, "player")
+    if ok and type(lvl) == "number" and lvl > 0 then
+      return lvl
+    end
+  end
+  return nil
+end
+
+function PlayerSync.GetPlayerMoney()
+  if GetMoney then
+    local ok, copper = pcall(GetMoney)
+    if ok and type(copper) == "number" and copper >= 0 then
+      return copper
+    end
+  end
+  return 0
+end
+
+local function syncAltInventoryCache()
+  if type(ForeverCraftDB) ~= "table" then
+    return
+  end
+  ForeverCraftDB.altInventory = ForeverCraftDB.altInventory or {}
+  local rfKey = getRealmFactionKey()
+  ForeverCraftDB.altInventory[rfKey] = ForeverCraftDB.altInventory[rfKey] or {}
+  local me = getCharName()
+  local copyBags = {}
+  for id, cnt in pairs(bagCounts) do
+    if cnt > 0 then copyBags[id] = cnt end
+  end
+  local copyBank = {}
+  local bank = ForeverCraftCharDB and ForeverCraftCharDB.bankCounts
+  if bank then
+    for id, cnt in pairs(bank) do
+      if cnt > 0 then copyBank[id] = cnt end
+    end
+  end
+  ForeverCraftDB.altInventory[rfKey][me] = {
+    bags = copyBags,
+    bank = copyBank,
+    updatedAt = time and time() or 0,
+  }
+end
+
 local function rebuildMergedOwned()
   local out = {}
   for id, cnt in pairs(bagCounts) do
@@ -244,6 +314,7 @@ local function rebuildMergedOwned()
     end
   end
   mergedOwned = out
+  syncAltInventoryCache()
 end
 
 local function getPlayerBagIds()
@@ -349,8 +420,204 @@ function PlayerSync.GetBagCounts()
   return bagCounts
 end
 
-function PlayerSync.GetOwnedCounts()
-  return mergedOwned
+function PlayerSync.GetOwnedCounts(includeAlts)
+  if not includeAlts then
+    return mergedOwned
+  end
+  local out = {}
+  for id, cnt in pairs(mergedOwned) do
+    out[id] = cnt
+  end
+  local rfTable = ForeverCraftDB and ForeverCraftDB.altInventory and ForeverCraftDB.altInventory[getRealmFactionKey()]
+  if type(rfTable) == "table" then
+    local me = getCharName()
+    for charName, rec in pairs(rfTable) do
+      if charName ~= me and type(rec) == "table" then
+        if type(rec.bags) == "table" then
+          for id, cnt in pairs(rec.bags) do
+            if cnt > 0 then out[id] = (out[id] or 0) + cnt end
+          end
+        end
+        if type(rec.bank) == "table" then
+          for id, cnt in pairs(rec.bank) do
+            if cnt > 0 then out[id] = (out[id] or 0) + cnt end
+          end
+        end
+      end
+    end
+  end
+  return out
+end
+
+function PlayerSync.GetAltBreakdown(itemId)
+  local list = {}
+  if not itemId then return list end
+  local rfTable = ForeverCraftDB and ForeverCraftDB.altInventory and ForeverCraftDB.altInventory[getRealmFactionKey()]
+  if type(rfTable) ~= "table" then return list end
+  local me = getCharName()
+  for charName, rec in pairs(rfTable) do
+    if charName ~= me and type(rec) == "table" then
+      local total = ((rec.bags and rec.bags[itemId]) or 0) + ((rec.bank and rec.bank[itemId]) or 0)
+      if total > 0 then
+        list[#list + 1] = { name = charName, count = total }
+      end
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.count ~= b.count then return a.count > b.count end
+    return a.name < b.name
+  end)
+  return list
+end
+
+function PlayerSync.GetFreeBagSlots()
+  local free = 0
+  local maxBag = (type(NUM_BAG_SLOTS) == "number" and NUM_BAG_SLOTS > 0) and NUM_BAG_SLOTS or 4
+  for b = 0, maxBag do
+    local n, bagType = nil, 0
+    if C_Container and C_Container.GetContainerNumFreeSlots then
+      local ok, f, bt = pcall(C_Container.GetContainerNumFreeSlots, b)
+      if ok then n, bagType = f, bt end
+    elseif GetContainerNumFreeSlots then
+      local ok, f, bt = pcall(GetContainerNumFreeSlots, b)
+      if ok then n, bagType = f, bt end
+    end
+    -- Only count general bags (bagType == 0) so profession/ammo bags don't distort gear-slot capacity
+    if type(n) == "number" and n > 0 and (bagType == nil or bagType == 0) then
+      free = free + n
+    end
+  end
+  return free > 0 and free or 24
+end
+
+local function isItemLinkEnchanted(link)
+  if type(link) ~= "string" then return false end
+  -- Classic/Forever item link format: item:itemId:enchantId:gem1:...
+  local enchId = tonumber(link:match("item:%d+:(%d*)"))
+  return enchId ~= nil and enchId > 0
+end
+
+--- Inspect player bags for specific itemIds with safety metadata (locked, bound, enchanted).
+function PlayerSync.FindBagSlotsForItems(targetMap)
+  local matches = {}
+  if type(targetMap) ~= "table" then return matches end
+  local bagIds = getPlayerBagIds()
+  for bIdx = 1, #bagIds do
+    local bag = bagIds[bIdx]
+    local slots = getNumSlots(bag)
+    for slot = 1, slots do
+      local itemId, stack, isLocked, isBound, link = nil, 0, false, false, nil
+      if C_Container and C_Container.GetContainerItemInfo then
+        local ok, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
+        if ok and type(info) == "table" and info.itemID then
+          itemId = info.itemID
+          stack = info.stackCount or 1
+          isLocked = info.isLocked == true
+          isBound = info.isBound == true
+          link = info.hyperlink
+        end
+      elseif GetContainerItemInfo then
+        local ok, _, cnt, locked, _, _, _, itemLink, _, _, id = pcall(GetContainerItemInfo, bag, slot)
+        if ok then
+          link = itemLink
+          itemId = id or (itemLink and tonumber(itemLink:match("item:(%d+)")))
+          stack = cnt or 1
+          isLocked = locked == true
+        end
+      end
+      if itemId and stack > 0 and targetMap[itemId] then
+        matches[#matches + 1] = {
+          bag = bag,
+          slot = slot,
+          itemId = itemId,
+          count = stack,
+          isLocked = isLocked,
+          isBound = isBound,
+          hasEnchant = isItemLinkEnchanted(link),
+          link = link,
+        }
+      end
+    end
+  end
+  return matches
+end
+
+--- Inspect open bank bags for items needed in bags (for 1-click Bank Withdraw bar).
+function PlayerSync.FindBankSlotsForItems(neededMap)
+  local matches = {}
+  if not isBankOpen or type(neededMap) ~= "table" then return matches end
+  local bankBags = getBankBagIds()
+  for bIdx = 1, #bankBags do
+    local bag = bankBags[bIdx]
+    local slots = getNumSlots(bag)
+    for slot = 1, slots do
+      local itemId, stack = getSlotItem(bag, slot)
+      if itemId and stack > 0 and neededMap[itemId] and neededMap[itemId] > 0 then
+        matches[#matches + 1] = {
+          bag = bag,
+          slot = slot,
+          itemId = itemId,
+          count = stack,
+        }
+      end
+    end
+  end
+  return matches
+end
+
+function PlayerSync.IsBankOpen()
+  return isBankOpen
+end
+
+--- Hardware-click helper: select and craft N of a recipe in the open TradeSkill window.
+--- Must ONLY be called from a user OnClick handler (never from an event/timer).
+function PlayerSync.CraftRecipe(recipeName, recipeId, count)
+  if not recipeName then return false end
+  local qty = math.max(1, math.floor(tonumber(count) or 1))
+  -- 1. Modern WoW: Forever 1.60.1+ C_TradeSkillUI
+  if C_TradeSkillUI and C_TradeSkillUI.CraftRecipe then
+    local targetId = recipeId
+    if targetId and C_TradeSkillUI.GetRecipeInfo then
+      local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, targetId)
+      if not (okInfo and type(info) == "table" and info.learned) then
+        targetId = nil
+      end
+    end
+    if not targetId and C_TradeSkillUI.GetAllRecipeIDs and C_TradeSkillUI.GetRecipeInfo then
+      local okIds, ids = pcall(C_TradeSkillUI.GetAllRecipeIDs)
+      if okIds and type(ids) == "table" then
+        local lower = recipeName:lower()
+        for i = 1, #ids do
+          local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, ids[i])
+          if okInfo and type(info) == "table" and info.learned and info.name and info.name:lower() == lower then
+            targetId = ids[i]
+            break
+          end
+        end
+      end
+    end
+    if targetId then
+      if C_TradeSkillUI.OpenRecipe then
+        pcall(C_TradeSkillUI.OpenRecipe, targetId)
+      end
+      local okCraft = pcall(C_TradeSkillUI.CraftRecipe, targetId, qty)
+      if okCraft then return true end
+    end
+  end
+  -- 2. Legacy Classic Era DoTradeSkill
+  if GetNumTradeSkills and GetTradeSkillInfo and DoTradeSkill then
+    local num = GetNumTradeSkills() or 0
+    local lower = recipeName:lower()
+    for i = 1, num do
+      local name, skillType = GetTradeSkillInfo(i)
+      if name and skillType ~= "header" and name:lower() == lower then
+        if SelectTradeSkill then pcall(SelectTradeSkill, i) end
+        local okCraft = pcall(DoTradeSkill, i, qty)
+        if okCraft then return true end
+      end
+    end
+  end
+  return PlayerSync.SelectTradeSkillByName(recipeName, recipeId)
 end
 
 --- Compute how many crafts of a recipe (list of { itemId, countPerCraft } or { id, cnt }) are craftable from live bags right now.

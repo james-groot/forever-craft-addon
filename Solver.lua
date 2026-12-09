@@ -55,13 +55,14 @@ local R_STATIONS = 16
 local R_NOTE = 17
 local R_CASTMS = 18
 
--- Item tuple indices: { name, sellPrice, vendorPrice, limitedVendor, isBop }
+-- Item tuple indices: { name, sellPrice, vendorPrice, limitedVendor, isBop, isBag }
 local I_NAME = 1
 local I_SELL = 2
 local I_VENDOR = 3
 local I_BOP = 5
+local I_ISBAG = 6
 
--- Result tuple indices: { itemId, name, sellPrice, quality, isLiquidCandidate, itemLevel, deClass }
+-- Result tuple indices: { itemId, name, sellPrice, quality, isLiquidCandidate, itemLevel, deClass, nonStackable }
 local RES_ID = 1
 local RES_NAME = 2
 local RES_SELL = 3
@@ -69,6 +70,7 @@ local RES_QUAL = 4
 local RES_LIQUID = 5
 local RES_ILVL = 6
 local RES_DECLASS = 7
+local RES_NONSTACK = 8
 
 local DISENCHANT_MAT_NAMES = {
   [10940] = "Strange Dust",
@@ -351,6 +353,9 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   local deRisk = (options.deRisk == "safe") and "safe" or "expected"
   local deZ = (deRisk == "safe") and 1 or 0
   local useBags = options.useBags == true
+  local bagAware = options.bagAware == true and useBags
+  local itemDispositions = type(options.itemDispositions) == "table" and options.itemDispositions or {}
+  local excludedItems = type(options.excludedItems) == "table" and options.excludedItems or {}
   ownedCounts = ownedCounts or {}
 
   local rawRecipes = (ns.RecipesByProfession and ns.RecipesByProfession[profession]) or {}
@@ -413,8 +418,8 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
 
   local deEvalMemo = {}
   local DE_NIL = false
-  local function getDeEval(recipe)
-    if not includeDisenchant or not recipe[R_RESULT] then
+  local function getDeEval(recipe, forceEval)
+    if (not includeDisenchant and not forceEval) or not recipe[R_RESULT] then
       return nil
     end
     local rid = recipe[R_ID]
@@ -431,25 +436,48 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   end
 
   local function getDirectQuote(itemId, estQty)
+    if excludedItems[itemId] then
+      return nil, nil
+    end
     local item = Items[itemId]
     local vendorPrice = getVendorPrice(item, vendorDiscountPct)
     local curve = priceLookup(itemId)
     local ahPrice = curve and UnitCostForQuantity(curve, estQty) or nil
 
+    local baseCost, baseSource = nil, nil
     if vendorPrice and ahPrice then
       if vendorPrice <= ahPrice * 1.2 then
-        return vendorPrice, "vendor"
+        baseCost, baseSource = vendorPrice, "vendor"
       else
-        return ahPrice, "ah"
+        baseCost, baseSource = ahPrice, "ah"
+      end
+    elseif vendorPrice then
+      baseCost, baseSource = vendorPrice, "vendor"
+    elseif ahPrice then
+      baseCost, baseSource = ahPrice, "ah"
+    end
+
+    if not baseCost then
+      return nil, nil
+    end
+
+    -- Sunk-cost bag awareness: when re-planning with owned mats in bags/bank,
+    -- price owned units at vendor salvage value (never above market) so the DP
+    -- naturally consumes mats you already bought instead of stranding them.
+    if bagAware then
+      local owned = ownedCounts[itemId] or 0
+      if owned > 0 then
+        local qty = math_max(1, estQty or 1)
+        local salvage = math_min(baseCost, math_max(0, item and item[I_SELL] or 0))
+        if owned >= qty then
+          return salvage, baseSource
+        end
+        local blended = round((owned * salvage + (qty - owned) * baseCost) / qty)
+        return blended, baseSource
       end
     end
-    if vendorPrice then
-      return vendorPrice, "vendor"
-    end
-    if ahPrice then
-      return ahPrice, "ah"
-    end
-    return nil, nil
+
+    return baseCost, baseSource
   end
 
   local function getPatternAcquisitionCost(recipe)
@@ -494,13 +522,36 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     if not res then
       return 0, "none"
     end
+    local resId = res[RES_ID]
+    local disp = itemDispositions[resId]
+    if disp == "keep" then
+      return 0, "keep"
+    end
     local vendorSell = math_max(0, res[RES_SELL] or 0)
+    if disp == "vendor" then
+      return vendorSell, (vendorSell > 0 and "vendor" or "none")
+    end
+    if disp == "ah" then
+      local curve = priceLookup(resId)
+      if curve then
+        local conservativeSale = math_min(curve[1], curve[6])
+        local netAh = math_floor(conservativeSale * AH_CUT_MULTIPLIER)
+        if netAh > 0 then
+          return netAh, "ah"
+        end
+      end
+      return vendorSell, (vendorSell > 0 and "vendor" or "none")
+    end
+    if disp == "de" then
+      -- Handled in getDpResalePerUnit / final accounting
+      return vendorSell, (vendorSell > 0 and "vendor" or "none")
+    end
     if includeAhResale and res[RES_LIQUID] then
-      local curve = priceLookup(res[RES_ID])
+      local curve = priceLookup(resId)
       if curve then
         local liqCurve = curve
         if (curve[7] or 0) <= 0 and ns.DefaultPrices and ns.DefaultPrices.prices then
-          liqCurve = ns.DefaultPrices.prices[res[RES_ID]]
+          liqCurve = ns.DefaultPrices.prices[resId]
         end
         if liqCurve and (liqCurve[7] or 0) >= LIQUID_RESALE_MIN_VOL then
           local spd = liqCurve[8]
@@ -522,15 +573,27 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   end
 
   local function getDpResalePerUnit(recipe, estBatchUnits)
+    local res = recipe[R_RESULT]
+    local disp = res and itemDispositions[res[RES_ID]] or nil
+    if disp == "keep" then
+      return 0
+    end
     local baseVal = getResaleUnitValue(recipe)
-    if not includeDisenchant then
+    if disp == "vendor" or disp == "ah" then
       return baseVal
     end
-    local deEval = getDeEval(recipe)
+    local forceDe = (disp == "de")
+    if not includeDisenchant and not forceDe then
+      return baseVal
+    end
+    local deEval = getDeEval(recipe, forceDe)
     if not deEval then
       return baseVal
     end
     local floorPerUnit = math_max(0, deEval.evPerItem - deZ * math_sqrt(deEval.varPerItem / math_max(1, estBatchUnits)))
+    if forceDe then
+      return floorPerUnit
+    end
     return math_max(baseVal, floorPerUnit)
   end
 
@@ -1324,19 +1387,30 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     local consumedUnits = prodInfo and prodInfo.consumed or 0
     local surplusUnits = math_max(0, totalProduced - consumedUnits)
 
+    local resTuple = r[R_RESULT]
+    local resId = resTuple and resTuple[RES_ID] or nil
+    local resItemRec = resId and Items[resId] or nil
+    local resIsBag = resItemRec and resItemRec[I_ISBAG] == true or false
+    local resNonStack = (resTuple and resTuple[RES_NONSTACK] == true) or resIsBag
+    local dispOverride = resId and itemDispositions[resId] or nil
+    local forceDe = (dispOverride == "de")
+
     local resaleVal, resaleSrc = getResaleUnitValue(r)
-    local deEval = (includeDisenchant and not st.isMilestone) and getDeEval(r) or nil
-    local vendorPerItem = (r[R_RESULT] and r[R_RESULT][RES_SELL]) and math_max(0, r[R_RESULT][RES_SELL]) or 0
-    local deInfo = (includeDisenchant and not st.isMilestone and deEval)
+    local deEval = ((includeDisenchant or forceDe) and not st.isMilestone and dispOverride ~= "keep" and dispOverride ~= "vendor" and dispOverride ~= "ah")
+      and getDeEval(r, forceDe)
+      or nil
+    local vendorPerItem = (resTuple and resTuple[RES_SELL]) and math_max(0, resTuple[RES_SELL]) or 0
+    local deInfo = ((includeDisenchant or forceDe) and not st.isMilestone and deEval)
       and resolveStepDisenchantInfo(deEval, vendorPerItem, surplusUnits, deRisk)
       or nil
 
-    local resaleCredit = st.isMilestone and 0 or (surplusUnits * resaleVal)
-    local activeResaleKind = (resaleCredit > 0) and resaleSrc or "none"
+    local resaleCredit = (st.isMilestone or dispOverride == "keep") and 0 or (surplusUnits * resaleVal)
+    local activeResaleKind = (dispOverride == "keep") and "keep" or ((resaleCredit > 0) and resaleSrc or "none")
 
-    if deInfo and deInfo.usedDe and deInfo.riskAdjustedTotal > resaleCredit then
+    if deInfo and (forceDe or (deInfo.usedDe and deInfo.riskAdjustedTotal > resaleCredit)) then
       resaleCredit = deInfo.riskAdjustedTotal
       activeResaleKind = "de"
+      deInfo.usedDe = true
     end
 
     if activeResaleKind == "ah" then
@@ -1444,9 +1518,20 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     local resaleSource = "none"
     if consumedUnits > 0 and surplusUnits == 0 then
       resaleSource = "intermediate"
+    elseif dispOverride == "keep" then
+      resaleSource = "keep"
     elseif resaleCredit > 0 then
       resaleSource = activeResaleKind
     end
+
+    -- Safe Merchant auto-sell eligibility: never auto-sell milestones, intermediates, kept/DE/AH items,
+    -- or crafted Bags unless explicitly overridden to "vendor".
+    local canAutoVendor = (not st.isMilestone)
+      and (resId ~= nil)
+      and (surplusUnits > 0)
+      and (vendorPerItem > 0)
+      and (resaleSource == "vendor")
+      and (not resIsBag or dispOverride == "vendor")
 
     steps[#steps + 1] = {
       fromSkill = st.fromSkill,
@@ -1460,7 +1545,15 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       extraCrafted = prodInfo and prodInfo.extraCraftedDownstream or 0,
       castTimeMs = castMs,
       craftTimeMs = stepCastMs,
-      resultItemId = r[R_RESULT] and r[R_RESULT][RES_ID] or nil,
+      resultItemId = resId,
+      resultName = resTuple and resTuple[RES_NAME] or nil,
+      resultSellPrice = vendorPerItem,
+      resultNonStackable = resNonStack,
+      resultIsBag = resIsBag,
+      surplusUnits = surplusUnits,
+      consumedUnits = consumedUnits,
+      dispositionOverride = dispOverride,
+      canAutoVendor = canAutoVendor,
       sourceType = r[R_SOURCE],
       crafts = st.crafts,
       expectedCrafts = round1(st.expectedCrafts),
@@ -1533,4 +1626,548 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     gaps = finalPass.gaps,
     warnings = warnings,
   }
+end
+
+
+----------------------------------------------------------------------
+-- CASHFLOW PHASING & BAG-SAFE BATCH PARTITIONER (v1.4.0)
+----------------------------------------------------------------------
+local function copyMaterialsScaled(mats, crafts)
+  local out = {}
+  if not mats then
+    return out
+  end
+  for i = 1, #mats do
+    local m = mats[i]
+    out[i] = {
+      itemId = m.itemId,
+      name = m.name,
+      countPerCraft = m.countPerCraft,
+      totalCount = crafts * (m.countPerCraft or 1),
+      source = m.source,
+      unitCost = m.unitCost,
+    }
+  end
+  return out
+end
+
+local function cloneStepSlice(st, fromS, toS, crafts, batchIdx, batchTotal)
+  local totalCrafts = math_max(1, st.crafts or 1)
+  local ratio = crafts / totalCrafts
+  local isFirst = (batchIdx == nil or batchIdx == 1)
+  local surp = st.surplusUnits and math_max(0, round(st.surplusUnits * ratio)) or (crafts * (st.outputQuantity or 1))
+  return {
+    fromSkill = fromS,
+    toSkill = toS,
+    recipeId = st.recipeId,
+    recipeName = st.recipeName,
+    recipeMinSkill = st.recipeMinSkill,
+    yellowSkill = st.yellowSkill,
+    greySkill = st.greySkill,
+    outputQuantity = st.outputQuantity,
+    extraCrafted = isFirst and (st.extraCrafted or 0) or 0,
+    castTimeMs = st.castTimeMs,
+    craftTimeMs = round((st.craftTimeMs or 0) * ratio),
+    resultItemId = st.resultItemId,
+    resultName = st.resultName,
+    resultSellPrice = st.resultSellPrice,
+    resultNonStackable = st.resultNonStackable,
+    resultIsBag = st.resultIsBag,
+    surplusUnits = surp,
+    consumedUnits = st.consumedUnits and round(st.consumedUnits * ratio) or 0,
+    dispositionOverride = st.dispositionOverride,
+    canAutoVendor = st.canAutoVendor,
+    sourceType = st.sourceType,
+    crafts = crafts,
+    expectedCrafts = round1((st.expectedCrafts or crafts) * ratio),
+    craftSigma = round1((st.craftSigma or 0) * math_sqrt(ratio)),
+    grossCost = round((st.grossCost or 0) * ratio),
+    resaleCredit = round((st.resaleCredit or 0) * ratio),
+    intermediateCredit = round((st.intermediateCredit or 0) * ratio),
+    patternCost = isFirst and (st.patternCost or 0) or 0,
+    netCost = round((st.netCost or 0) * ratio),
+    resaleSource = st.resaleSource,
+    disenchant = isFirst and st.disenchant or nil,
+    materials = copyMaterialsScaled(st.materials, crafts),
+    notes = isFirst and st.notes or {},
+    trainer = isFirst and st.trainer or nil,
+    isMilestone = st.isMilestone,
+    batchIdx = batchIdx,
+    batchTotal = batchTotal,
+  }
+end
+
+--- Partition a solved (or locked) route into cashflow & bag-safe phases.
+--- budgetCopper: 0 = All-at-once, -1 = Auto Bag-Safe, >0 = target wallet cap in copper.
+--- freeBagSlots: live empty bag slots (defaults to 24).
+function Solver.PartitionPhases(result, budgetCopper, freeBagSlots, ownedCounts)
+  if not result or not result.steps or #result.steps == 0 then
+    return {
+      phases = {},
+      peakWalletCopper = 0,
+      allAtOnceCopper = 0,
+      reachableSkill = result and result.options and result.options.toSkill or 300,
+    }
+  end
+
+  ownedCounts = ownedCounts or {}
+  local useBags = result.options and result.options.useBags == true
+  local budget = tonumber(budgetCopper) or 0
+  local safeBagCap = math_max(6, math_min(28, (tonumber(freeBagSlots) or 24) - 4))
+  local Items = ns.Items or {}
+
+  -- Build lookup tables from full shopping lists for exact unit prices & source mapping
+  local shopUnitPrice = {}
+  local shopSource = {}
+  local shopName = {}
+  local shopIsPattern = {}
+  local function indexShop(list, src)
+    if not list then return end
+    for i = 1, #list do
+      local it = list[i]
+      shopUnitPrice[it.itemId] = it.unitPrice or 0
+      shopSource[it.itemId] = src
+      shopName[it.itemId] = it.name
+      if it.isPattern then
+        shopIsPattern[it.itemId] = true
+      end
+    end
+  end
+  indexShop(result.ahShoppingList, "ah")
+  indexShop(result.vendorShoppingList, "vendor")
+
+  -- Collect all items consumed by any step so we never mark intermediates as sellable
+  local allConsumedIds = {}
+  for i = 1, #result.steps do
+    local mats = result.steps[i].materials or {}
+    for j = 1, #mats do
+      allConsumedIds[mats[j].itemId] = true
+    end
+  end
+
+  -- Fast All-at-Once mode (budget == 0): 1 single phase matching the full route verbatim
+  if budget == 0 then
+    local sellable = {}
+    local sellBackTotal = 0
+    for i = 1, #result.steps do
+      local st = result.steps[i]
+      if st.canAutoVendor and st.resultItemId and not allConsumedIds[st.resultItemId] then
+        local q = st.surplusUnits or 0
+        if q > 0 then
+          local rec = sellable[st.resultItemId]
+          if rec then
+            rec.maxQty = rec.maxQty + q
+          else
+            sellable[st.resultItemId] = {
+              itemId = st.resultItemId,
+              name = st.resultName or st.recipeName,
+              maxQty = q,
+              sellPrice = st.resultSellPrice or 0,
+            }
+          end
+          sellBackTotal = sellBackTotal + q * (st.resultSellPrice or 0)
+        end
+      end
+    end
+    local spend = (result.totals.grossAhCost or 0) + (result.totals.vendorSuppliesCost or 0) + (result.totals.patternCost or 0)
+    return {
+      phases = {
+        {
+          index = 1,
+          label = string.format("All (%d->%d)", result.options.fromSkill, result.options.toSkill),
+          fromSkill = result.options.fromSkill,
+          toSkill = result.options.toSkill,
+          steps = result.steps,
+          ahShoppingList = result.ahShoppingList,
+          vendorShoppingList = result.vendorShoppingList,
+          spendCopper = spend,
+          sellBackCopper = sellBackTotal,
+          netCopper = spend - sellBackTotal,
+          peakBagSlots = 0,
+          sellableOutputs = sellable,
+          fitsBudget = true,
+          cumulativeMinWallet = spend,
+        },
+      },
+      peakWalletCopper = spend,
+      allAtOnceCopper = spend,
+      reachableSkill = result.options.toSkill,
+    }
+  end
+
+  -- Helper to expand crafted intermediate materials for a step into raw buyable mats
+  local prof = result.options and result.options.profession or "tailoring"
+  local profRecipes = ns.RecipesByProfession and ns.RecipesByProfession[prof] or {}
+  local producerByItem = {}
+  local recipeById = {}
+  for i = 1, #profRecipes do
+    local r = profRecipes[i]
+    recipeById[r[R_ID]] = r
+    local res = r[R_RESULT]
+    if res and r[R_SOURCE] ~= "bop_or_rep" then
+      local outId = res[RES_ID]
+      local ex = producerByItem[outId]
+      if not ex or (r[R_SOURCE] == "trainer" and ex[R_SOURCE] ~= "trainer") or (r[R_SOURCE] == ex[R_SOURCE] and r[R_MIN] < ex[R_MIN]) then
+        producerByItem[outId] = r
+      end
+    end
+  end
+
+  local function rawMatsForStep(st, availableInter)
+    local rawAh = {}
+    local rawVendor = {}
+    local function addRaw(itemId, name, qty, visited)
+      if qty <= 0 then return end
+      local haveInter = availableInter[itemId] or 0
+      if haveInter > 0 then
+        local take = math_min(haveInter, qty)
+        availableInter[itemId] = haveInter - take
+        qty = qty - take
+        if qty <= 0 then return end
+      end
+      if not shopSource[itemId] and not (visited and visited[itemId]) then
+        local prod = producerByItem[itemId]
+        if prod and prod[R_MATS] and #prod[R_MATS] > 0 then
+          local nextV = copySetWith(visited, itemId)
+          local subCrafts = math_ceil(qty / math_max(1, prod[R_OUTQTY] or 1))
+          for j = 1, #prod[R_MATS] do
+            local sm = prod[R_MATS][j]
+            addRaw(sm[1], sm[3], subCrafts * sm[2], nextV)
+          end
+          return
+        end
+      end
+      local src = shopSource[itemId]
+      if not src then
+        local it = Items[itemId]
+        src = (it and it[I_VENDOR] and it[I_VENDOR] > 0) and "vendor" or "ah"
+      end
+      local bucket = (src == "vendor") and rawVendor or rawAh
+      local prev = bucket[itemId]
+      if prev then
+        prev.qty = prev.qty + qty
+      else
+        bucket[itemId] = { qty = qty, name = shopName[itemId] or name }
+      end
+    end
+
+    local mats = st.materials or {}
+    for mIdx = 1, #mats do
+      local m = mats[mIdx]
+      addRaw(m.itemId, m.name, m.totalCount or (st.crafts * (m.countPerCraft or 1)), nil)
+    end
+    -- Include pattern on first batch if non-trainer
+    local r = recipeById[st.recipeId]
+    if r and r[R_SOURCE] ~= "trainer" and r[R_PATID] and (st.patternCost or 0) > 0 then
+      local patId = r[R_PATID]
+      local pSrc = shopSource[patId] or "ah"
+      local bucket = (pSrc == "vendor") and rawVendor or rawAh
+      if not bucket[patId] then
+        bucket[patId] = { qty = 1, name = shopName[patId] or r[R_PATNAME] or ("Pattern: " .. st.recipeName), isPattern = true }
+      end
+    end
+    return rawAh, rawVendor
+  end
+
+  local function estimateStepSpend(st)
+    local out = (st.grossCost or 0) + (st.patternCost or 0)
+    return math_max(0, out)
+  end
+
+  -- Step 1: Split steps at trainer caps (75, 150, 225) and split oversized vendor-loop batches
+  local pieces = {}
+  local caps = { 75, 150, 225 }
+  for i = 1, #result.steps do
+    local queue = { result.steps[i] }
+    for cIdx = 1, #caps do
+      local cap = caps[cIdx]
+      local nextQ = {}
+      for q = 1, #queue do
+        local s = queue[q]
+        if s.fromSkill < cap and s.toSkill > cap and (s.crafts or 1) > 1 then
+          local frac = (cap - s.fromSkill) / math_max(1, s.toSkill - s.fromSkill)
+          local c1 = math_max(1, math_min(s.crafts - 1, round(s.crafts * frac)))
+          local c2 = math_max(1, s.crafts - c1)
+          nextQ[#nextQ + 1] = cloneStepSlice(s, s.fromSkill, cap, c1, 1, 2)
+          nextQ[#nextQ + 1] = cloneStepSlice(s, cap, s.toSkill, c2, 2, 2)
+        else
+          nextQ[#nextQ + 1] = s
+        end
+      end
+      queue = nextQ
+    end
+
+    -- Sub-batch heavy non-stackable or high-spend vendorable steps so they fit in bags & budget
+    for q = 1, #queue do
+      local s = queue[q]
+      local stepSpend = estimateStepSpend(s)
+      local canSplit = (s.crafts or 1) >= 6 and s.canAutoVendor and not allConsumedIds[s.resultItemId]
+      local needBagSplit = s.resultNonStackable and (s.crafts or 1) > safeBagCap
+      local needBudgetSplit = (budget > 0) and (stepSpend > budget)
+      if canSplit and (needBagSplit or needBudgetSplit) then
+        local perCraft = stepSpend / math_max(1, s.crafts)
+        local maxByBag = s.resultNonStackable and safeBagCap or s.crafts
+        local maxByBudget = (budget > 0 and perCraft > 0) and math_max(2, math_floor((budget * 0.9) / perCraft)) or s.crafts
+        local batchSize = math_max(2, math_min(maxByBag, maxByBudget))
+        if batchSize < s.crafts then
+          local nBatches = math_ceil(s.crafts / batchSize)
+          local remCrafts = s.crafts
+          local curSkill = s.fromSkill
+          local span = s.toSkill - s.fromSkill
+          for b = 1, nBatches do
+            local take = (b == nBatches) and remCrafts or math_min(remCrafts, batchSize)
+            local nextSkill = (b == nBatches) and s.toSkill or math_min(s.toSkill, curSkill + math_max(1, round(span * (take / s.crafts))))
+            pieces[#pieces + 1] = cloneStepSlice(s, curSkill, math_max(curSkill + 1, nextSkill), take, b, nBatches)
+            remCrafts = remCrafts - take
+            curSkill = nextSkill
+          end
+        else
+          pieces[#pieces + 1] = s
+        end
+      else
+        pieces[#pieces + 1] = s
+      end
+    end
+  end
+
+  -- Step 2: Group pieces into cashflow phases respecting trainer caps, bag cap, and budget cap
+  local phaseGroups = {}
+  local curGroup = nil
+  local function tierOf(skill)
+    if skill < 75 then return 1 end
+    if skill < 150 then return 2 end
+    if skill < 225 then return 3 end
+    return 4
+  end
+
+  for i = 1, #pieces do
+    local s = pieces[i]
+    local sSpend = estimateStepSpend(s)
+    local sBagSlots = (s.resultNonStackable and s.canAutoVendor) and (s.crafts or 1) or 0
+    local sTier = tierOf(s.fromSkill)
+
+    local mustStartNew = (curGroup == nil)
+      or (curGroup.tier ~= sTier)
+      or (s.batchIdx ~= nil and s.batchIdx > 1)
+      or (curGroup.bagSlots > 0 and (curGroup.bagSlots + sBagSlots) > safeBagCap)
+      or (budget > 0 and curGroup.spend > 0 and (curGroup.spend + sSpend) > budget)
+
+    if mustStartNew then
+      curGroup = {
+        tier = sTier,
+        steps = {},
+        spend = 0,
+        bagSlots = 0,
+      }
+      phaseGroups[#phaseGroups + 1] = curGroup
+    end
+    curGroup.steps[#curGroup.steps + 1] = s
+    curGroup.spend = curGroup.spend + sSpend
+    curGroup.bagSlots = curGroup.bagSlots + sBagSlots
+  end
+
+  -- Step 3: Materialize exact per-phase shopping lists, sellable outputs, and rolling wallet peak
+  local phases = {}
+  local interStock = {}
+  local remainingOwned = {}
+  for id, cnt in pairs(ownedCounts) do
+    remainingOwned[id] = cnt
+  end
+  local purchasedPatterns = {}
+
+  local wallet = 0
+  local minWallet = 0
+  local reachableSkill = result.options.fromSkill
+  local budgetExceeded = false
+
+  for pIdx = 1, #phaseGroups do
+    local g = phaseGroups[pIdx]
+    local pAh = {}
+    local pVend = {}
+    local sellable = {}
+    local sellBackCopper = 0
+
+    for sIdx = 1, #g.steps do
+      local st = g.steps[sIdx]
+      local rawAh, rawVend = rawMatsForStep(st, interStock)
+      for itemId, rec in pairs(rawAh) do
+        if not (rec.isPattern and purchasedPatterns[itemId]) then
+          if rec.isPattern then purchasedPatterns[itemId] = true end
+          local prev = pAh[itemId]
+          if prev then prev.qty = prev.qty + rec.qty else pAh[itemId] = { qty = rec.qty, name = rec.name, isPattern = rec.isPattern } end
+        end
+      end
+      for itemId, rec in pairs(rawVend) do
+        if not (rec.isPattern and purchasedPatterns[itemId]) then
+          if rec.isPattern then purchasedPatterns[itemId] = true end
+          local prev = pVend[itemId]
+          if prev then prev.qty = prev.qty + rec.qty else pVend[itemId] = { qty = rec.qty, name = rec.name, isPattern = rec.isPattern } end
+        end
+      end
+
+      -- Record intermediate production available for later steps/phases
+      if st.resultItemId and allConsumedIds[st.resultItemId] then
+        local produced = (st.crafts or 0) * (st.outputQuantity or 1) + (st.extraCrafted or 0)
+        interStock[st.resultItemId] = (interStock[st.resultItemId] or 0) + produced
+      elseif st.canAutoVendor and st.resultItemId then
+        local q = st.surplusUnits or 0
+        if q > 0 then
+          local rec = sellable[st.resultItemId]
+          if rec then
+            rec.maxQty = rec.maxQty + q
+          else
+            sellable[st.resultItemId] = {
+              itemId = st.resultItemId,
+              name = st.resultName or st.recipeName,
+              maxQty = q,
+              sellPrice = st.resultSellPrice or 0,
+            }
+          end
+          sellBackCopper = sellBackCopper + q * (st.resultSellPrice or 0)
+        end
+      end
+    end
+
+    local function finalizeList(map, src)
+      local out = {}
+      local totalSpend = 0
+      for itemId, rec in pairs(map) do
+        local uPrice = shopUnitPrice[itemId] or 0
+        local ownedHere = useBags and math_min(rec.qty, remainingOwned[itemId] or 0) or 0
+        if ownedHere > 0 then
+          remainingOwned[itemId] = (remainingOwned[itemId] or 0) - ownedHere
+        end
+        local toBuy = math_max(0, rec.qty - ownedHere)
+        local fullCost = uPrice * rec.qty
+        local remCost = uPrice * toBuy
+        totalSpend = totalSpend + remCost
+        out[#out + 1] = {
+          itemId = itemId,
+          name = rec.name,
+          quantity = rec.qty,
+          owned = ownedHere,
+          toBuy = toBuy,
+          unitPrice = uPrice,
+          totalCost = fullCost,
+          remainingCost = remCost,
+          source = src,
+          isPattern = rec.isPattern,
+        }
+      end
+      table_sort(out, function(a, b)
+        if a.totalCost ~= b.totalCost then return a.totalCost > b.totalCost end
+        return a.itemId < b.itemId
+      end)
+      return out, totalSpend
+    end
+
+    local ahList, ahSpend = finalizeList(pAh, "ah")
+    local vendList, vendSpend = finalizeList(pVend, "vendor")
+    local spendCopper = ahSpend + vendSpend
+
+    wallet = wallet - spendCopper
+    if wallet < minWallet then
+      minWallet = wallet
+    end
+    local cumPeak = -minWallet
+    wallet = wallet + sellBackCopper
+
+    local fits = (budget <= 0) or (cumPeak <= budget)
+    if fits and not budgetExceeded then
+      reachableSkill = g.steps[#g.steps].toSkill
+    else
+      budgetExceeded = true
+    end
+
+    local pFrom = g.steps[1].fromSkill
+    local pTo = g.steps[#g.steps].toSkill
+    local batchTag = ""
+    if #g.steps == 1 and g.steps[1].batchTotal and g.steps[1].batchTotal > 1 then
+      batchTag = string.format(" #%d", g.steps[1].batchIdx)
+    end
+
+    phases[#phases + 1] = {
+      index = pIdx,
+      label = string.format("P%d: %d-%d%s", pIdx, pFrom, pTo, batchTag),
+      fromSkill = pFrom,
+      toSkill = pTo,
+      steps = g.steps,
+      ahShoppingList = ahList,
+      vendorShoppingList = vendList,
+      spendCopper = spendCopper,
+      sellBackCopper = sellBackCopper,
+      netCopper = spendCopper - sellBackCopper,
+      peakBagSlots = g.bagSlots,
+      sellableOutputs = sellable,
+      fitsBudget = fits,
+      cumulativeMinWallet = cumPeak,
+    }
+  end
+
+  local allAtOnce = (result.totals.grossAhCost or 0) + (result.totals.vendorSuppliesCost or 0) + (result.totals.patternCost or 0)
+  return {
+    phases = phases,
+    peakWalletCopper = -minWallet,
+    allAtOnceCopper = allAtOnce,
+    reachableSkill = reachableSkill,
+  }
+end
+
+--- Pre-flight readiness check: level-35 Artisan lock, missing tools, and Artisan quest mats.
+function Solver.GetPreFlightChecks(result, ownedCounts, playerLevel)
+  local alerts = {}
+  if not result or not result.options then
+    return alerts
+  end
+  ownedCounts = ownedCounts or {}
+  local opts = result.options
+  local prof = opts.profession
+  local toSkill = opts.toSkill or 300
+  local fromSkill = opts.fromSkill or 1
+
+  -- 1. Level 35 Artisan cap guard (saves low-level bank alts from buying 225->300 mats)
+  if toSkill > 225 and playerLevel and playerLevel > 0 and playerLevel < 35 then
+    alerts[#alerts + 1] = string.format(
+      "Level %d alt: Artisan (225-300) requires level 35! Lower target to 225 or level up first.",
+      playerLevel
+    )
+  end
+
+  -- 2. Required profession tools (Blacksmith Hammer, Arclight Spanner, Gyromatic Micro-Adjustor, Philosopher's Stone)
+  local tools = ns.PROFESSION_TOOLS and ns.PROFESSION_TOOLS[prof]
+  if tools then
+    local missing = {}
+    for i = 1, #tools do
+      local t = tools[i]
+      if toSkill >= (t.minSkill or 1) and (ownedCounts[t.itemId] or 0) <= 0 then
+        missing[#missing + 1] = t.name
+      end
+    end
+    if #missing > 0 then
+      alerts[#alerts + 1] = "Missing tool(s): " .. table_concat(missing, ", ")
+    end
+  end
+
+  -- 3. Artisan quest / Expert book checks (Cooking Clamlette Surprise, First Aid Triage)
+  local qInfo = ns.ARTISAN_QUESTS and ns.ARTISAN_QUESTS[prof]
+  if qInfo then
+    if qInfo.expertBook and fromSkill <= 150 and toSkill > 150 and (ownedCounts[qInfo.expertBook.itemId] or 0) <= 0 then
+      alerts[#alerts + 1] = "Pack 1g for " .. qInfo.expertBook.name
+    end
+    if qInfo.artisanQuest and fromSkill <= 225 and toSkill > 225 and qInfo.artisanQuest.items and #qInfo.artisanQuest.items > 0 then
+      local qMissing = {}
+      for i = 1, #qInfo.artisanQuest.items do
+        local qi = qInfo.artisanQuest.items[i]
+        local have = ownedCounts[qi.itemId] or 0
+        if have < qi.count then
+          qMissing[#qMissing + 1] = string.format("%dx %s", qi.count - have, qi.name)
+        end
+      end
+      if #qMissing > 0 then
+        alerts[#alerts + 1] = "Artisan quest mats: " .. table_concat(qMissing, ", ")
+      end
+    end
+  end
+
+  return alerts
 end

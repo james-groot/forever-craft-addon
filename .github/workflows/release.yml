@@ -1,4 +1,4 @@
-name: Release ForeverCraft.zip
+name: Release ForeverCraft Engine
 
 on:
   push:
@@ -12,17 +12,17 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout addon
+      - name: Checkout engine
         uses: actions/checkout@v4
 
-      - name: Package ForeverCraft.zip
+      - name: Package ForeverCraft-Engine.zip
         run: |
           mkdir -p build/ForeverCraft
-          cp ForeverCraft.toc *.lua build/ForeverCraft/
-          (cd build && zip -rq ../ForeverCraft.zip ForeverCraft)
+          cp ForeverCraft.toc *.lua LICENSE build/ForeverCraft/
+          (cd build && zip -rq ../ForeverCraft-Engine.zip ForeverCraft)
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ForeverCraft.zip
+          files: ForeverCraft-Engine.zip
           generate_release_notes: true

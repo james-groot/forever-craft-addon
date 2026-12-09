@@ -471,6 +471,6 @@ if CreateFrame then
     if ns.CraftCompanion then
       safeInit("CraftCompanion", ns.CraftCompanion.Init)
     end
-    ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.1.0") .. " - click |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")
+    ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.1.1") .. " - click |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")
   end)
 end

@@ -289,6 +289,8 @@ function Waypoints.SetPin(mapId, x, y, title)
           setAny = true
           if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then
             pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true)
+          elseif C_SuperTrackManager and C_SuperTrackManager.SetSuperTrackedUserWaypoint then
+            pcall(C_SuperTrackManager.SetSuperTrackedUserWaypoint, true)
           end
         end
       end
@@ -341,15 +343,19 @@ function Waypoints.PinTrainer(trainer, faction, pinTransitInstead)
   end
 
   if ns.Print then
+    local coordTag = (plan.x and plan.y) and string.format(" (%.1f, %.1f)", plan.x, plan.y) or ""
     local msg = string.format(
-      "Trainer: |cfff2c95c%s|r (%s)%s",
+      "Trainer: |cfff2c95c%s|r — %s%s%s",
       trainer.name,
       trainer.zone,
+      coordTag,
       link
     )
     ns.Print(msg)
     ns.Print("|cffcfd5e2Route:|r " .. plan.routeText)
-    if plan.transitHub and plan.isCrossContinent then
+    if not pinned and plan.x and plan.y then
+      ns.Print("|cff7c8496Note: Native map pins are restricted on this map — use the coords above or install TomTom.|r")
+    elseif plan.transitHub and plan.isCrossContinent then
       ns.Print("|cff7c8496Tip: Shift-click [Pin] to drop your arrow on the departure dock/zeppelin instead.|r")
     end
   end

@@ -2,7 +2,7 @@
 ## Title: |cfff2c95cForever Craft|r
 ## Notes: Live profession leveling optimizer for WoW: Forever - 3-pass solver, AH click-buy drawer, trainer waypoints, mini-HUD, and auto-stop crafting.
 ## Author: Forever Craft
-## Version: 1.1.0
+## Version: 1.1.1
 ## Category: Professions
 ## IconTexture: Interface\Icons\INV_Misc_Book_09
 ## SavedVariables: ForeverCraftDB

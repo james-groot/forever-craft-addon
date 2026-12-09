@@ -1007,7 +1007,7 @@ local function getOrCreateRouteRow(idx)
   row.noteTxt = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   applyCompactFont(row.noteTxt, 10)
   row.noteTxt:SetPoint("TOPLEFT", 72, -21)
-  row.noteTxt:SetWidth(292)
+  row.noteTxt:SetWidth(242)
   row.noteTxt:SetJustifyH("LEFT")
   row.noteTxt:SetWordWrap(true)
 
@@ -1524,7 +1524,7 @@ function UI.Render(result)
 
     local matHeight = math.max(1, #st.materials) * 13 + 12
     local noteHeight = (wrappedLines > 0) and (22 + wrappedLines * 13) or 28
-    local pinMinH = hasTrainerPin and 48 or 36
+    local pinMinH = hasTrainerPin and 54 or 36
     local rowH = math.max(pinMinH, matHeight, noteHeight)
     row:SetHeight(rowH)
     row:ClearAllPoints()

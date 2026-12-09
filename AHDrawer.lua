@@ -44,11 +44,16 @@ local drawerCollapsed = false
 local isAHVisible = false
 local isMerchantVisible = false
 local merchantMatches = {}
+local merchantTotalCopper = 0
+local merchantBuyLocked = false
+local nonCommodityItems = {}
+local pendingAutoSearchItemId = nil
 
 -- Click-buy state machine
 local buyState = {
   selectedItemId = nil,
   status = "idle", -- "idle" | "searching" | "quoting" | "ready" | "confirming"
+  stateStartedAt = 0,
   searchedItemId = nil,
   liveAvailable = 0,
   liveUnitPrice = 0,
@@ -134,6 +139,7 @@ local function resetQuote(msg, clearSearch)
     pcall(C_AuctionHouse.CancelCommoditiesPurchase)
   end
   buyState.status = "idle"
+  buyState.stateStartedAt = 0
   buyState.pendingItemId = nil
   buyState.pendingName = nil
   buyState.pendingQty = 0
@@ -148,6 +154,10 @@ local function resetQuote(msg, clearSearch)
   buyState.statusMsg = msg or ""
 end
 
+local function isCommodityCandidate(item)
+  return item and not item.isPattern and not nonCommodityItems[item.itemId]
+end
+
 local function supportsCommodityBuy()
   return type(C_AuctionHouse) == "table"
     and type(C_AuctionHouse.SendSearchQuery) == "function"
@@ -156,15 +166,17 @@ local function supportsCommodityBuy()
 end
 
 local function requestCommoditySearch(itemId)
-  if not isAHVisible or not itemId or not supportsCommodityBuy() then
+  if not isAHVisible or not itemId or not supportsCommodityBuy() or nonCommodityItems[itemId] then
     return false
   end
   if ns.PriceSource and ns.PriceSource.IsScanning and ns.PriceSource.IsScanning() then
     return false
   end
   if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
+    pendingAutoSearchItemId = itemId
     return false
   end
+  pendingAutoSearchItemId = nil
   local itemKey = (C_AuctionHouse.MakeItemKey and C_AuctionHouse.MakeItemKey(itemId))
     or { itemID = itemId, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
   local sorts = {}
@@ -172,10 +184,12 @@ local function requestCommoditySearch(itemId)
     sorts[1] = { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false }
   end
   buyState.status = "searching"
+  buyState.stateStartedAt = GetTime and GetTime() or 0
   buyState.searchedItemId = nil
   local ok = pcall(C_AuctionHouse.SendSearchQuery, itemKey, sorts, false)
   if not ok then
     buyState.status = "idle"
+    buyState.stateStartedAt = 0
   end
   return ok
 end
@@ -254,8 +268,20 @@ local function anchorDrawerToAH()
   end
   local parentFrame = AuctionHouseFrame or AuctionFrame
   drawer:ClearAllPoints()
+  local flipLeft = false
+  if parentFrame and parentFrame.GetRight and UIParent and UIParent.GetRight then
+    local okR, pr = pcall(parentFrame.GetRight, parentFrame)
+    local okU, ur = pcall(UIParent.GetRight, UIParent)
+    if okR and okU and type(pr) == "number" and type(ur) == "number" and (pr + DRAWER_W + 8) > ur then
+      flipLeft = true
+    end
+  end
   if parentFrame and parentFrame.GetHeight then
-    drawer:SetPoint("TOPLEFT", parentFrame, "TOPRIGHT", 4, 0)
+    if flipLeft then
+      drawer:SetPoint("TOPRIGHT", parentFrame, "TOPLEFT", -4, 0)
+    else
+      drawer:SetPoint("TOPLEFT", parentFrame, "TOPRIGHT", 4, 0)
+    end
     local okH, ph = pcall(parentFrame.GetHeight, parentFrame)
     if okH and type(ph) == "number" and ph >= 320 and ph <= 660 then
       drawer:SetHeight(ph)
@@ -270,7 +296,11 @@ local function anchorDrawerToAH()
   if toggleTab then
     toggleTab:ClearAllPoints()
     if parentFrame then
-      toggleTab:SetPoint("TOPLEFT", parentFrame, "TOPRIGHT", 4, -12)
+      if flipLeft then
+        toggleTab:SetPoint("TOPRIGHT", parentFrame, "TOPLEFT", -4, -12)
+      else
+        toggleTab:SetPoint("TOPLEFT", parentFrame, "TOPRIGHT", 4, -12)
+      end
     else
       toggleTab:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -24, -120)
     end
@@ -313,8 +343,17 @@ local function handlePrimaryBuyClick()
     return
   end
 
-  -- Non-commodity patterns or legacy AH: open search directly in AH frame
-  if target.isPattern or not supportsCommodityBuy() then
+  -- Prevent double-click race while an AH network call is in-flight (with 5s timeout recovery)
+  local now = GetTime and GetTime() or 0
+  if buyState.status == "searching" or buyState.status == "quoting" or buyState.status == "confirming" then
+    if (now - (buyState.stateStartedAt or 0)) < 5.0 then
+      return
+    end
+    resetQuote("Previous AH request timed out — retrying.", true)
+  end
+
+  -- Non-commodity items (patterns, Enchanting rods) or legacy AH: open search directly in AH frame
+  if not isCommodityCandidate(target) or not supportsCommodityBuy() then
     resetQuote("Opened " .. target.name .. " in AH search.")
     if ns.PriceSource then
       ns.PriceSource.SearchItemInAH(target.name, target.itemId)
@@ -323,12 +362,12 @@ local function handlePrimaryBuyClick()
     return
   end
 
-  -- Step 0: Ensure fresh commodity search results exist before calling StartCommoditiesPurchase
-  if buyState.searchedItemId ~= target.itemId then
+  -- Step 0: Ensure fresh commodity search results exist (or refresh if 0 listed)
+  if buyState.searchedItemId ~= target.itemId or buyState.liveAvailable <= 0 then
     buyState.statusMsg = "Loading live listings for " .. target.name .. "..."
     local okSearch = requestCommoditySearch(target.itemId)
     if not okSearch then
-      resetQuote("AH busy — try again in a moment.")
+      buyState.statusMsg = "AH busy — will load as soon as ready."
     end
     AHDrawer.Refresh(ns.lastResult)
     return
@@ -342,6 +381,7 @@ local function handlePrimaryBuyClick()
   -- Step 2: Confirm locked commodity quote (hardware event #2)
   if buyState.status == "ready" and buyState.pendingItemId == target.itemId and buyState.pendingQty == buyQty then
     buyState.status = "confirming"
+    buyState.stateStartedAt = now
     buyState.statusMsg = "Purchasing " .. buyQty .. "x " .. target.name .. "..."
     AHDrawer.Refresh(ns.lastResult)
     local ok = pcall(C_AuctionHouse.ConfirmCommoditiesPurchase, target.itemId, buyQty)
@@ -355,8 +395,14 @@ local function handlePrimaryBuyClick()
     return
   end
 
+  -- Cancel any stale locked quote before starting a new quote
+  if buyState.status == "ready" and C_AuctionHouse.CancelCommoditiesPurchase then
+    pcall(C_AuctionHouse.CancelCommoditiesPurchase)
+  end
+
   -- Step 1: Lock live commodity price (hardware event #1)
   buyState.status = "quoting"
+  buyState.stateStartedAt = now
   buyState.pendingItemId = target.itemId
   buyState.pendingName = target.name
   buyState.pendingQty = buyQty
@@ -368,6 +414,7 @@ local function handlePrimaryBuyClick()
 
   local ok = pcall(C_AuctionHouse.StartCommoditiesPurchase, target.itemId, buyQty)
   if not ok then
+    nonCommodityItems[target.itemId] = true
     resetQuote("Not a commodity — opened in AH search.", true)
     if ns.PriceSource then
       ns.PriceSource.SearchItemInAH(target.name, target.itemId)
@@ -584,11 +631,11 @@ local function getOrCreateDrawerRow(idx)
     if buyState.selectedItemId ~= e.itemId then
       buyState.selectedItemId = e.itemId
       resetQuote("", true)
-      if not e.isPattern and supportsCommodityBuy() then
+      if isCommodityCandidate(e) and supportsCommodityBuy() then
         requestCommoditySearch(e.itemId)
       end
     end
-    if e.isPattern or not supportsCommodityBuy() then
+    if not isCommodityCandidate(e) or not supportsCommodityBuy() then
       if ns.PriceSource then
         ns.PriceSource.SearchItemInAH(e.name, e.itemId)
       end
@@ -640,7 +687,7 @@ function AHDrawer.Refresh(result)
   if not target then
     drawer.actionBtn.label:SetText("All Done!")
     drawer.actionBtn:SetStyle(C.bgEmerald, C.borderEm, C.emerald)
-  elseif target.isPattern or not supportsCommodityBuy() then
+  elseif not isCommodityCandidate(target) or not supportsCommodityBuy() then
     drawer.actionBtn.label:SetText("Search: " .. target.name)
     drawer.actionBtn:SetStyle(C.bgActive, C.borderHi, C.textMain)
   elseif buyState.status == "searching" and buyState.searchedItemId == nil then
@@ -663,6 +710,9 @@ function AHDrawer.Refresh(result)
       drawer.actionBtn.label:SetText(string.format("Buy %dx %s (%s)", activeBuyQty, target.name:sub(1, 13), totalStr))
       drawer.actionBtn:SetStyle(C.bgEmerald, C.borderEm, C.emerald)
     end
+  elseif buyState.searchedItemId == target.itemId and buyState.liveAvailable <= 0 then
+    drawer.actionBtn.label:SetText("0 Listed — Refresh")
+    drawer.actionBtn:SetStyle(C.bgInset, C.border, C.textMute)
   elseif buyState.searchedItemId == target.itemId then
     local liveTag = (buyState.liveEstTotal > 0) and (" (~" .. FormatPlain(buyState.liveEstTotal) .. ")") or ""
     drawer.actionBtn.label:SetText(string.format("Quote %dx %s%s", activeBuyQty, target.name:sub(1, 13), liveTag))
@@ -748,16 +798,16 @@ local function getMerchantItemDetails(mIdx)
   if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
     local ok, info = pcall(C_MerchantFrame.GetItemInfo, mIdx)
     if ok and type(info) == "table" then
-      return info.name, info.price, info.stackCount, info.numAvailable
+      return info.name, info.price, info.stackCount, info.numAvailable, info.hasExtendedCost == true
     end
   end
   if GetMerchantItemInfo then
-    local ok, name, _, price, stackQty, numAvailable = pcall(GetMerchantItemInfo, mIdx)
+    local ok, name, _, price, stackQty, numAvailable, _, _, extendedCost = pcall(GetMerchantItemInfo, mIdx)
     if ok then
-      return name, price, stackQty, numAvailable
+      return name, price, stackQty, numAvailable, extendedCost == true
     end
   end
-  return nil, nil, nil, nil
+  return nil, nil, nil, nil, false
 end
 
 local function scanMerchantMatches(result)
@@ -787,25 +837,30 @@ local function scanMerchantMatches(result)
       end
     end
     if itemId and neededById[itemId] then
-      local name, price, stackQty, numAvailable = getMerchantItemDetails(mIdx)
+      local name, price, stackQty, numAvailable, hasExtendedCost = getMerchantItemDetails(mIdx)
       local eff = neededById[itemId]
-      if eff and (not numAvailable or numAvailable ~= 0) then
-        local maxStack = (GetMerchantItemMaxStack and GetMerchantItemMaxStack(mIdx)) or 20
-        local buyQty = eff.remaining
+      if eff and not hasExtendedCost and (not numAvailable or numAvailable ~= 0) then
+        local stack = math.max(1, stackQty or 1)
+        local maxStack = math.max(stack, (GetMerchantItemMaxStack and GetMerchantItemMaxStack(mIdx)) or 20)
+        local packsNeeded = math.ceil(eff.remaining / stack)
         if numAvailable and numAvailable > 0 then
-          buyQty = math.min(buyQty, numAvailable * (stackQty or 1))
+          packsNeeded = math.min(packsNeeded, numAvailable)
         end
-        local unitCost = (price and stackQty and stackQty > 0) and (price / stackQty) or eff.unitPrice
-        totalCopper = totalCopper + math.floor(unitCost * buyQty + 0.5)
-        matches[#matches + 1] = {
-          merchantIndex = mIdx,
-          itemId = itemId,
-          name = name or eff.name,
-          buyQty = buyQty,
-          stackQty = stackQty or 1,
-          maxStack = math.max(1, maxStack),
-        }
-        neededById[itemId] = nil
+        if packsNeeded > 0 then
+          local actualBuyQty = packsNeeded * stack
+          local packPrice = (price and price > 0) and price or math.floor(eff.unitPrice * stack + 0.5)
+          totalCopper = totalCopper + packsNeeded * packPrice
+          matches[#matches + 1] = {
+            merchantIndex = mIdx,
+            itemId = itemId,
+            name = name or eff.name,
+            buyQty = actualBuyQty,
+            packsNeeded = packsNeeded,
+            stackQty = stack,
+            maxStack = maxStack,
+          }
+          neededById[itemId] = nil
+        end
       end
     end
   end
@@ -813,23 +868,43 @@ local function scanMerchantMatches(result)
 end
 
 local function executeMerchantBuy()
-  if not BuyMerchantItem or #merchantMatches == 0 then
+  if merchantBuyLocked or not BuyMerchantItem or #merchantMatches == 0 then
     return
   end
+  if GetMoney and merchantTotalCopper > 0 and GetMoney() < merchantTotalCopper then
+    if ns.Print then
+      ns.Print("Not enough gold to buy vendor supplies (need " .. ns.Pricing.FormatCopperPlain(merchantTotalCopper) .. ").")
+    end
+    return
+  end
+
+  merchantBuyLocked = true
+  local toBuy = merchantMatches
+  merchantMatches = {}
   local boughtNames = {}
-  for i = 1, #merchantMatches do
-    local m = merchantMatches[i]
-    local left = m.buyQty
-    local stepMax = math.max(1, m.maxStack)
-    while left > 0 do
-      local batch = math.min(left, stepMax)
-      pcall(BuyMerchantItem, m.merchantIndex, batch)
-      left = left - batch
+
+  for i = 1, #toBuy do
+    local m = toBuy[i]
+    local packsLeft = m.packsNeeded or 1
+    -- BuyMerchantItem(idx, count) takes number of vendor packs (each pack yields m.stackQty items)
+    local maxPacksPerCall = math.max(1, math.floor((m.maxStack or 20) / math.max(1, m.stackQty or 1)))
+    while packsLeft > 0 do
+      local batchPacks = math.min(packsLeft, maxPacksPerCall)
+      pcall(BuyMerchantItem, m.merchantIndex, batchPacks)
+      packsLeft = packsLeft - batchPacks
     end
     boughtNames[#boughtNames + 1] = string.format("%dx %s", m.buyQty, m.name)
   end
+
   if ns.Print and #boughtNames > 0 then
-    ns.Print("Bought vendor supplies: " .. table.concat(boughtNames, ", "))
+    ns.Print("Requested vendor supplies: " .. table.concat(boughtNames, ", "))
+  end
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.5, function()
+      merchantBuyLocked = false
+    end)
+  else
+    merchantBuyLocked = false
   end
 end
 
@@ -861,6 +936,7 @@ local function ensureMerchantBar()
 end
 
 function AHDrawer.RefreshMerchantBar(result)
+  merchantBuyLocked = false
   if not isMerchantVisible then
     if merchantBar then
       merchantBar:Hide()
@@ -869,6 +945,7 @@ function AHDrawer.RefreshMerchantBar(result)
   end
   local matches, totalCopper = scanMerchantMatches(result)
   merchantMatches = matches
+  merchantTotalCopper = totalCopper
   if #matches == 0 then
     if merchantBar then
       merchantBar:Hide()
@@ -908,7 +985,9 @@ function AHDrawer.Init()
   eventFrame = CreateFrame("Frame")
   ns.SafeRegisterEvent(eventFrame, "AUCTION_HOUSE_SHOW")
   ns.SafeRegisterEvent(eventFrame, "AUCTION_HOUSE_CLOSED")
+  ns.SafeRegisterEvent(eventFrame, "AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
   ns.SafeRegisterEvent(eventFrame, "COMMODITY_SEARCH_RESULTS_UPDATED")
+  ns.SafeRegisterEvent(eventFrame, "ITEM_SEARCH_RESULTS_UPDATED")
   ns.SafeRegisterEvent(eventFrame, "COMMODITY_PRICE_UPDATED")
   ns.SafeRegisterEvent(eventFrame, "COMMODITY_PRICE_UNAVAILABLE")
   ns.SafeRegisterEvent(eventFrame, "COMMODITY_PURCHASE_SUCCEEDED")
@@ -919,12 +998,16 @@ function AHDrawer.Init()
   eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "AUCTION_HOUSE_SHOW" then
       isAHVisible = true
+      pendingAutoSearchItemId = nil
       resetQuote("", true)
       ensureDrawer()
       if not ns.lastResult and ns.RecomputeAndRender then
         ns.RecomputeAndRender()
       end
       anchorDrawerToAH()
+      if C_Timer and C_Timer.After then
+        C_Timer.After(0, anchorDrawerToAH)
+      end
       if drawerCollapsed then
         if drawer then drawer:Hide() end
         if toggleTab then toggleTab:Show() end
@@ -933,16 +1016,39 @@ function AHDrawer.Init()
         if drawer then drawer:Show() end
         local rem = getRemainingAHItems(ns.lastResult)
         local first = findSelectedItem(rem)
-        if first and not first.isPattern and supportsCommodityBuy() then
+        if first and isCommodityCandidate(first) and supportsCommodityBuy() then
           requestCommoditySearch(first.itemId)
         end
         AHDrawer.Refresh(ns.lastResult)
       end
     elseif event == "AUCTION_HOUSE_CLOSED" then
       isAHVisible = false
+      pendingAutoSearchItemId = nil
       resetQuote("", true)
       if drawer then drawer:Hide() end
       if toggleTab then toggleTab:Hide() end
+    elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
+      if isAHVisible and not drawerCollapsed and pendingAutoSearchItemId and buyState.status == "idle" then
+        local id = pendingAutoSearchItemId
+        pendingAutoSearchItemId = nil
+        requestCommoditySearch(id)
+        AHDrawer.Refresh(ns.lastResult)
+      end
+    elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
+      if not isAHVisible or drawerCollapsed then
+        return
+      end
+      if ns.PriceSource and ns.PriceSource.IsScanning and ns.PriceSource.IsScanning() then
+        return
+      end
+      local itemId = (type(arg1) == "table" and arg1.itemID) or nil
+      local rem = getRemainingAHItems(ns.lastResult)
+      local target = findSelectedItem(rem)
+      if itemId and target and itemId == target.itemId then
+        nonCommodityItems[itemId] = true
+        resetQuote("Non-commodity item — click Search to open in AH.", true)
+        AHDrawer.Refresh(ns.lastResult)
+      end
     elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
       if not isAHVisible or drawerCollapsed then
         return
@@ -960,6 +1066,7 @@ function AHDrawer.Init()
         buyState.liveEstTotal = estTotal
         if buyState.status == "searching" then
           buyState.status = "idle"
+          buyState.stateStartedAt = 0
         end
         if avail == 0 then
           buyState.statusMsg = "0 listed on AH right now."
@@ -971,10 +1078,11 @@ function AHDrawer.Init()
         AHDrawer.Refresh(ns.lastResult)
       end
     elseif event == "COMMODITY_PRICE_UPDATED" then
-      if buyState.status == "quoting" and buyState.pendingItemId then
+      if (buyState.status == "quoting" or buyState.status == "ready") and buyState.pendingItemId then
         buyState.quotedUnitPrice = tonumber(arg1) or 0
         buyState.quotedTotalPrice = tonumber(arg2) or (buyState.quotedUnitPrice * buyState.pendingQty)
         buyState.status = "ready"
+        buyState.stateStartedAt = GetTime and GetTime() or 0
         buyState.statusMsg = string.format(
           "Locked %s/ea — click again to buy!",
           ns.Pricing.FormatCopperPlain(buyState.quotedUnitPrice)
@@ -982,7 +1090,7 @@ function AHDrawer.Init()
         AHDrawer.Refresh(ns.lastResult)
       end
     elseif event == "COMMODITY_PRICE_UNAVAILABLE" then
-      if buyState.status == "quoting" and buyState.pendingName then
+      if (buyState.status == "quoting" or buyState.status == "ready") and buyState.pendingName then
         local n, id = buyState.pendingName, buyState.pendingItemId
         resetQuote("Not enough listed — opened in AH.", true)
         if ns.PriceSource then
@@ -996,17 +1104,36 @@ function AHDrawer.Init()
         local boughtQty = buyState.pendingQty
         local boughtName = buyState.pendingName or "item"
         resetQuote(string.format("Bought %dx %s (in mail)!", boughtQty, boughtName), true)
-        buyState.selectedItemId = nil -- auto-advance to next remaining item
         if PlaySound and SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON then
           pcall(PlaySound, SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
         end
         ns.RecordInMailPurchase(boughtId, boughtQty)
-        -- Pre-load search results for the next item so user can click Quote immediately!
+        -- Advance past the just-bought item (even on partial-stock buys) & defer next search until AH throttle clears
         local rem = getRemainingAHItems(ns.lastResult)
-        local nextTarget = findSelectedItem(rem)
-        if nextTarget and not nextTarget.isPattern and supportsCommodityBuy() then
-          requestCommoditySearch(nextTarget.itemId)
+        local nextTarget = nil
+        for i = 1, #rem do
+          if rem[i].itemId ~= boughtId then
+            nextTarget = rem[i]
+            break
+          end
         end
+        if not nextTarget then
+          nextTarget = rem[1]
+        end
+        buyState.selectedItemId = nextTarget and nextTarget.itemId or nil
+        if nextTarget and isCommodityCandidate(nextTarget) and supportsCommodityBuy() then
+          pendingAutoSearchItemId = nextTarget.itemId
+          if C_Timer and C_Timer.After then
+            local scheduledId = nextTarget.itemId
+            C_Timer.After(0.35, function()
+              if isAHVisible and not drawerCollapsed and pendingAutoSearchItemId == scheduledId and buyState.status == "idle" then
+                requestCommoditySearch(scheduledId)
+                AHDrawer.Refresh(ns.lastResult)
+              end
+            end)
+          end
+        end
+        AHDrawer.Refresh(ns.lastResult)
       end
     elseif event == "COMMODITY_PURCHASE_FAILED" then
       if buyState.status == "confirming" or buyState.status == "ready" then
@@ -1015,13 +1142,16 @@ function AHDrawer.Init()
       end
     elseif event == "MERCHANT_SHOW" then
       isMerchantVisible = true
+      merchantBuyLocked = false
       if not ns.lastResult and ns.RecomputeAndRender then
         ns.RecomputeAndRender()
       end
       AHDrawer.RefreshMerchantBar(ns.lastResult)
     elseif event == "MERCHANT_CLOSED" then
       isMerchantVisible = false
+      merchantBuyLocked = false
       merchantMatches = {}
+      merchantTotalCopper = 0
       if merchantBar then
         merchantBar:Hide()
       end

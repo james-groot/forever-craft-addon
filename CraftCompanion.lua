@@ -34,12 +34,17 @@ local SOLID_BACKDROP = {
 
 local miniFrame = nil
 local craftBar = nil
+local combatFrame = nil
 local craftBarDismissed = false
 local isTradeSkillOpen = false
+local pendingCombatRefresh = false
+local secureStopAttrsApplied = false
+local topUpAddedKey = nil
+local alertExpireSeq = 0
 
--- Tracking for Auto-Stop on Overcraft & dynamic banners
+-- Tracking for Stop Alert boundary detection & dynamic banners
 local lastSkillByProf = {}
-local trackedStep = nil -- { profession, fromSkill, toSkill, recipeName, recipeId, nextRecipeName }
+local trackedStep = nil -- { profession, fromSkill, toSkill, recipeName, recipeId, nextRecipeName, extraCrafted }
 local alertState = {
   kind = nil, -- "stopped" | "rescue_bag" | "rescue_buy"
   text = "",
@@ -47,6 +52,10 @@ local alertState = {
   rescueRecipe = nil, -- { id, name }
   rescueStep = nil,
 }
+
+local function inCombat()
+  return InCombatLockdown and InCombatLockdown() == true or false
+end
 
 local function makeBox(frameType, name, parent, template)
   local tpl = template
@@ -119,18 +128,24 @@ local function findCurrentAndNextAction(result)
     return nil, nil, nil, nil
   end
   local opts = result.options
+  local savedOpts = ForeverCraftCharDB and ForeverCraftCharDB.options
   local liveSkill, liveMaxSkill = nil, nil
   if ns.PlayerSync then
     liveSkill, liveMaxSkill = ns.PlayerSync.GetProfessionSkill(opts.profession)
   end
 
-  local timeline = ns.BuildActionTimeline and ns.BuildActionTimeline(result, liveSkill, liveMaxSkill) or {}
+  local trackSkill, trackMax = liveSkill, liveMaxSkill
+  if savedOpts and savedOpts.autoSkill == false and liveSkill and (liveSkill < opts.fromSkill or liveSkill >= opts.toSkill) then
+    trackSkill, trackMax = nil, nil
+  end
+
+  local timeline = ns.BuildActionTimeline and ns.BuildActionTimeline(result, trackSkill, trackMax) or {}
   for i = 1, #timeline do
     if not timeline[i].isDone then
-      return timeline[i], timeline[i + 1], liveSkill, liveMaxSkill
+      return timeline[i], timeline[i + 1], trackSkill, trackMax
     end
   end
-  return nil, nil, liveSkill, liveMaxSkill
+  return nil, nil, trackSkill, trackMax
 end
 
 --- Find a bag-ready 1-point bridge craft when player runs out of mats just shy of the next step.
@@ -162,21 +177,99 @@ local function findBagRescueRecipe(profession, skill, workingOvertimeRank)
   return best
 end
 
---- Add 1 craft's missing materials for a step straight into the shopping list & AH drawer.
+--- Build lookup of itemIds present in current shopping lists so top-ups expand intermediates to buyable raw mats.
+local function buildShopItemSet(result)
+  local set = {}
+  if not result then
+    return set
+  end
+  if result.ahShoppingList then
+    for i = 1, #result.ahShoppingList do set[result.ahShoppingList[i].itemId] = true end
+  end
+  if result.vendorShoppingList then
+    for i = 1, #result.vendorShoppingList do set[result.vendorShoppingList[i].itemId] = true end
+  end
+  return set
+end
+
+local function findProducerRecipe(profession, itemId)
+  local recipes = ns.RecipesByProfession and ns.RecipesByProfession[profession]
+  if not recipes then
+    return nil
+  end
+  local best = nil
+  for i = 1, #recipes do
+    local r = recipes[i]
+    local res = r[8]
+    if res and res[1] == itemId and r[9] ~= "bop_or_rep" then
+      if not best or (r[9] == "trainer" and best[9] ~= "trainer") or (r[9] == best[9] and r[3] < best[3]) then
+        best = r
+      end
+    end
+  end
+  return best
+end
+
+--- Add 1 craft's missing materials (recursively expanding crafted intermediates to raw AH/vendor mats).
 local function addOneCraftTopUp(step)
   if not step or not step.materials or not ns.PlayerSync or not ns.AddExtraTopUp then
     return
   end
+  local opts = ns.lastResult and ns.lastResult.options
+  local prof = opts and opts.profession or "tailoring"
+  local stepKey = prof .. ":" .. tostring(step.recipeId) .. ":" .. tostring(step.toSkill)
+  if topUpAddedKey == stepKey then
+    if ns.Print then
+      ns.Print("Already added +1 craft top-up for " .. step.recipeName .. " (use Reset on shopping list to clear).")
+    end
+    return
+  end
+
+  local shopSet = buildShopItemSet(ns.lastResult)
   local bags = ns.PlayerSync.GetBagCounts()
-  local added = {}
+  local rawShortages = {}
+  local rawNames = {}
+
+  local function collectShort(itemId, name, needQty, visited)
+    local have = bags[itemId] or 0
+    local short = math.max(0, needQty - have)
+    if short <= 0 then
+      return
+    end
+    if not shopSet[itemId] and not (visited and visited[itemId]) then
+      local prod = findProducerRecipe(prof, itemId)
+      if prod and prod[6] and #prod[6] > 0 then
+        local nextVisited = {}
+        if visited then
+          for k, v in pairs(visited) do nextVisited[k] = v end
+        end
+        nextVisited[itemId] = true
+        local outQty = math.max(1, prod[7] or 1)
+        local subCrafts = math.ceil(short / outQty)
+        for j = 1, #prod[6] do
+          local sm = prod[6][j]
+          collectShort(sm[1], sm[3], subCrafts * sm[2], nextVisited)
+        end
+        return
+      end
+    end
+    rawShortages[itemId] = (rawShortages[itemId] or 0) + short
+    rawNames[itemId] = name
+  end
+
   for i = 1, #step.materials do
     local m = step.materials[i]
-    local have = bags[m.itemId] or 0
-    local short = math.max(0, (m.countPerCraft or 1) - have)
-    if short > 0 then
-      ns.AddExtraTopUp(m.itemId, short)
-      added[#added + 1] = string.format("%dx %s", short, m.name)
-    end
+    collectShort(m.itemId, m.name, m.countPerCraft or 1, nil)
+  end
+
+  local added = {}
+  for itemId, short in pairs(rawShortages) do
+    ns.AddExtraTopUp(itemId, short)
+    added[#added + 1] = string.format("%dx %s", short, rawNames[itemId] or ("Item " .. tostring(itemId)))
+  end
+
+  if #added > 0 then
+    topUpAddedKey = stepKey
   end
   if ns.Print then
     if #added > 0 then
@@ -209,64 +302,91 @@ function CraftCompanion.OnSkillChanged(profession, newSkill, reason)
     return
   end
 
-  local opts = ForeverCraftCharDB and ForeverCraftCharDB.options
-  local autoStop = not opts or opts.autoStopCraft ~= false
-
   if trackedStep and trackedStep.profession == profession and prevSkill < trackedStep.toSkill and newSkill >= trackedStep.toSkill then
+    -- Clear any bad-RNG top-ups once the step target is reached
+    topUpAddedKey = nil
+    if ns.ClearExtraTopUps then
+      ns.ClearExtraTopUps()
+    end
+
+    local opts = ForeverCraftCharDB and ForeverCraftCharDB.options
+    local autoStop = not opts or opts.autoStopCraft ~= false
+    if not autoStop then
+      return
+    end
+
     local nextName = trackedStep.nextRecipeName
     local targetHit = trackedStep.toSkill
-    local autoStoppedQueue = false
+    local extraDownstream = trackedStep.extraCrafted or 0
 
-    if autoStop then
-      autoStoppedQueue = trySafeStopRepeat()
-    end
+    if extraDownstream > 0 then
+      alertState.kind = "keep_crafting"
+      alertState.text = string.format("Hit %d! Keep crafting ~%dx more for later steps", targetHit, extraDownstream)
+      alertState.expiresAt = (GetTime and GetTime() or 0) + 14
+      alertState.rescueRecipe = nil
+      alertState.rescueStep = nil
+      if ns.Print then
+        ns.Print(string.format("|cff34d399Hit %d!|r Keep crafting ~%dx more %s for later steps.", targetHit, extraDownstream, trackedStep.recipeName))
+      end
+    else
+      local autoStoppedQueue = trySafeStopRepeat()
+      if PlaySound and SOUNDKIT and SOUNDKIT.READY_CHECK then
+        pcall(PlaySound, SOUNDKIT.READY_CHECK)
+      end
 
-    if PlaySound and SOUNDKIT and SOUNDKIT.READY_CHECK then
-      pcall(PlaySound, SOUNDKIT.READY_CHECK)
-    end
-
-    local nextHint = nextName and ("Switch to: " .. nextName) or "Route target reached!"
-    alertState.kind = "stopped"
-    alertState.text = string.format(
-      "Hit %d! %s%s",
-      targetHit,
-      autoStoppedQueue and "Stopped craft · " or (autoStop and "STOP CRAFTING · " or ""),
-      nextHint
-    )
-    alertState.expiresAt = (GetTime and GetTime() or 0) + 14
-    alertState.rescueRecipe = nil
-    alertState.rescueStep = nil
-
-    if autoStop and UIErrorsFrame and UIErrorsFrame.AddMessage then
-      pcall(
-        UIErrorsFrame.AddMessage,
-        UIErrorsFrame,
-        string.format("Forever Craft: Hit %d! STOP CRAFTING — %s", targetHit, nextHint),
-        0.204,
-        0.827,
-        0.600,
-        1.0
-      )
-    end
-
-    if ns.Print then
-      ns.Print(string.format(
-        "|cff34d399Target skill %d reached!|r %s%s",
+      local nextHint = nextName and ("Switch to: " .. nextName) or "Route target reached!"
+      alertState.kind = "stopped"
+      alertState.text = string.format(
+        "Hit %d! %s%s",
         targetHit,
-        autoStoppedQueue and "Auto-stopped crafting — " or (autoStop and "Stop crafting — " or ""),
+        autoStoppedQueue and "Stopped craft · " or "STOP CRAFTING · ",
         nextHint
-      ))
+      )
+      alertState.expiresAt = (GetTime and GetTime() or 0) + 14
+      alertState.rescueRecipe = nil
+      alertState.rescueStep = nil
+
+      if UIErrorsFrame and UIErrorsFrame.AddMessage then
+        pcall(
+          UIErrorsFrame.AddMessage,
+          UIErrorsFrame,
+          string.format("Forever Craft: Hit %d! STOP CRAFTING — %s", targetHit, nextHint),
+          0.204,
+          0.827,
+          0.600,
+          1.0
+        )
+      end
+
+      if ns.Print then
+        ns.Print(string.format(
+          "|cff34d399Target skill %d reached!|r %s%s",
+          targetHit,
+          autoStoppedQueue and "Auto-stopped crafting — " or "Stop crafting — ",
+          nextHint
+        ))
+      end
+    end
+
+    alertExpireSeq = alertExpireSeq + 1
+    local seq = alertExpireSeq
+    if C_Timer and C_Timer.After then
+      C_Timer.After(14.1, function()
+        if seq == alertExpireSeq and ns.lastResult then
+          CraftCompanion.Refresh(ns.lastResult)
+        end
+      end)
     end
   end
 end
 
 local function evaluateShortOneDing(result, curStep, liveSkill)
-  -- Don't overwrite a recent emerald Auto-Stop banner
+  -- Don't overwrite a recent emerald Auto-Stop / Keep-Crafting banner
   local now = GetTime and GetTime() or 0
-  if alertState.kind == "stopped" and now < (alertState.expiresAt or 0) then
+  if (alertState.kind == "stopped" or alertState.kind == "keep_crafting") and now < (alertState.expiresAt or 0) then
     return alertState
   end
-  if alertState.kind == "stopped" and now >= (alertState.expiresAt or 0) then
+  if (alertState.kind == "stopped" or alertState.kind == "keep_crafting") and now >= (alertState.expiresAt or 0) then
     alertState.kind = nil
     alertState.text = ""
   end
@@ -466,9 +586,35 @@ end
 ----------------------------------------------------------------------
 -- PROFESSIONS / TRADESKILL WINDOW COMPANION BAR
 ----------------------------------------------------------------------
+local function ensureSecureStopAttributes(btn)
+  if not btn or secureStopAttrsApplied or inCombat() then
+    if not secureStopAttrsApplied and inCombat() then
+      pendingCombatRefresh = true
+    end
+    return
+  end
+  if btn.RegisterForClicks then
+    pcall(btn.RegisterForClicks, btn, "AnyUp", "AnyDown")
+  end
+  if btn.SetAttribute then
+    local ok1 = pcall(btn.SetAttribute, btn, "type", "macro")
+    local ok2 = pcall(btn.SetAttribute, btn, "macrotext", "/stopcasting")
+    if ok1 and ok2 then
+      secureStopAttrsApplied = true
+    end
+  end
+end
+
 local function ensureCraftBar()
   if craftBar or not CreateFrame then
+    if craftBar and craftBar.secureStopBtn then
+      ensureSecureStopAttributes(craftBar.secureStopBtn)
+    end
     return craftBar
+  end
+  if inCombat() then
+    pendingCombatRefresh = true
+    return nil
   end
 
   craftBar = makeBox("Frame", "ForeverCraftTradeSkillBar", UIParent)
@@ -486,7 +632,11 @@ local function ensureCraftBar()
 
   local closeBtn = makeBtn(craftBar, 18, 18, "X", function()
     craftBarDismissed = true
-    craftBar:Hide()
+    if inCombat() then
+      pendingCombatRefresh = true
+    else
+      craftBar:Hide()
+    end
   end, "Hide companion bar for this session")
   closeBtn:SetPoint("TOPRIGHT", -5, -4)
 
@@ -496,7 +646,7 @@ local function ensureCraftBar()
       opts.autoStopCraft = not (opts.autoStopCraft ~= false)
       CraftCompanion.Refresh(ns.lastResult)
     end
-  end, "Alert + chime + 1-click secure Stop Cast when you hit the target skill for the next recipe")
+  end, "Chime + banner + 1-click Stop Cast button when you ding the target skill for the next recipe")
   stopBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
   craftBar.stopBtn = stopBtn
 
@@ -520,25 +670,23 @@ local function ensureCraftBar()
   pinBtn:Hide()
   craftBar.pinBtn = pinBtn
 
-  topTxt:SetPoint("RIGHT", pinBtn, "LEFT", -6, 0)
+  topTxt:SetPoint("RIGHT", stopBtn, "LEFT", -6, 0)
 
   local botTxt = craftBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   applyCompactFont(botTxt, 10)
   botTxt:SetPoint("BOTTOMLEFT", 10, 6)
+  botTxt:SetPoint("RIGHT", -8, 0)
   botTxt:SetJustifyH("LEFT")
   botTxt:SetWordWrap(false)
   botTxt:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
   craftBar.botTxt = botTxt
 
-  -- Secure 1-click /stopcasting button (zero ADDON_ACTION_BLOCKED taint!) shown when overcraft alert triggers
+  -- Secure 1-click /stopcasting button (AnyUp+AnyDown for WoW 12.0 ActionButtonUseKeyDown, zero taint!)
   local secureStopBtn = makeBox("Button", "ForeverCraftSecureStopBtn", craftBar, "SecureActionButtonTemplate")
   secureStopBtn:SetSize(72, 18)
   secureStopBtn:SetPoint("BOTTOMRIGHT", -5, 4)
   stylePanel(secureStopBtn, C.bgEmerald, C.borderEm)
-  if secureStopBtn.SetAttribute then
-    pcall(secureStopBtn.SetAttribute, secureStopBtn, "type", "macro")
-    pcall(secureStopBtn.SetAttribute, secureStopBtn, "macrotext", "/stopcasting")
-  end
+  ensureSecureStopAttributes(secureStopBtn)
   local secLbl = secureStopBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   applyCompactFont(secLbl, 10)
   secLbl:SetPoint("CENTER", 0, 0)
@@ -560,14 +708,16 @@ local function ensureCraftBar()
   rescueBtn:Hide()
   craftBar.rescueBtn = rescueBtn
 
-  botTxt:SetPoint("RIGHT", secureStopBtn, "LEFT", -6, 0)
-
   craftBar:Hide()
   return craftBar
 end
 
 local function anchorCraftBar()
   if not craftBar then
+    return
+  end
+  if inCombat() then
+    pendingCombatRefresh = true
     return
   end
   local host = ProfessionsFrame or TradeSkillFrame
@@ -635,9 +785,18 @@ function CraftCompanion.IsActive()
   return CraftCompanion.IsMiniShown() or isTradeSkillOpen
 end
 
+function CraftCompanion.SetTradeSkillOpen(open)
+  isTradeSkillOpen = open == true
+  if isTradeSkillOpen then
+    craftBarDismissed = false
+    if C_Timer and C_Timer.After then
+      C_Timer.After(0, anchorCraftBar)
+    end
+  end
+end
+
 function CraftCompanion.OnTradeSkillShow()
-  isTradeSkillOpen = true
-  craftBarDismissed = false
+  CraftCompanion.SetTradeSkillOpen(true)
   if ns.lastResult then
     CraftCompanion.Refresh(ns.lastResult)
   end
@@ -646,7 +805,11 @@ end
 function CraftCompanion.OnTradeSkillClosed()
   isTradeSkillOpen = false
   if craftBar then
-    craftBar:Hide()
+    if inCombat() then
+      pendingCombatRefresh = true
+    else
+      craftBar:Hide()
+    end
   end
 end
 
@@ -671,6 +834,7 @@ function CraftCompanion.Refresh(result)
       recipeName = curStep.recipeName,
       recipeId = curStep.recipeId,
       nextRecipeName = nextLabel,
+      extraCrafted = curStep.extraCrafted or 0,
     }
     if liveSkill and not lastSkillByProf[opts.profession] then
       lastSkillByProf[opts.profession] = liveSkill
@@ -733,7 +897,7 @@ function CraftCompanion.Refresh(result)
 
     if activeAlert then
       miniFrame:SetHeight(118)
-      if activeAlert.kind == "stopped" then
+      if activeAlert.kind == "stopped" or activeAlert.kind == "keep_crafting" then
         miniFrame.alertTxt:SetText("|cff34d399" .. activeAlert.text .. "|r")
         miniFrame.rescueBtn:Hide()
       elseif activeAlert.kind == "rescue_bag" then
@@ -755,8 +919,18 @@ function CraftCompanion.Refresh(result)
   -- 2. Render Professions / TradeSkill Companion Bar (if open & matching tracked profession)
   if isTradeSkillOpen and not craftBarDismissed then
     local openSlug = ns.PlayerSync and ns.PlayerSync.GetOpenProfessionSlug() or nil
-    if openSlug and openSlug ~= opts.profession then
-      if craftBar then craftBar:Hide() end
+    if not openSlug or openSlug ~= opts.profession then
+      if craftBar then
+        if inCombat() then
+          pendingCombatRefresh = true
+        else
+          craftBar:Hide()
+        end
+      end
+      return
+    end
+    if inCombat() then
+      pendingCombatRefresh = true
       return
     end
     local bar = ensureCraftBar()
@@ -778,78 +952,115 @@ function CraftCompanion.Refresh(result)
       bar.stopBtn:SetStyle(C.bgInset, C.border, C.textMute)
     end
 
+    local showSel = false
     if curAct and curAct.kind == "trainer" then
       bar.topTxt:SetText(string.format("|cfff2c95cFC TRAIN:|r %s — %s (%s)", curAct.title, curAct.trainer.name, curAct.trainer.zone))
       bar.selBtn:Hide()
     elseif curStep then
       local bagCan = ns.PlayerSync and ns.PlayerSync.GetCraftableFromBags(curStep.materials) or 0
-      bar.topTxt:SetText(string.format("|cfff2c95cFC:|r %s (%d->%d) · ~%dx (bags %d)", curStep.recipeName, curStep.fromSkill, curStep.toSkill, curStep.crafts, bagCan))
+      local extraTag = (curStep.extraCrafted and curStep.extraCrafted > 0) and string.format("+%d", curStep.extraCrafted) or ""
+      bar.topTxt:SetText(string.format("|cfff2c95cFC:|r %s (%d->%d) · ~%d%sx (bags %d)", curStep.recipeName, curStep.fromSkill, curStep.toSkill, curStep.crafts, extraTag, bagCan))
       bar.selBtn:Show()
+      showSel = true
     else
       bar.topTxt:SetText("|cff34d399FC: Target skill " .. tostring(opts.toSkill) .. " reached!|r")
       bar.selBtn:Hide()
     end
 
-    if pinTrainer then
+    local showPin = pinTrainer ~= nil
+    if showPin then
+      bar.pinBtn:ClearAllPoints()
+      bar.pinBtn:SetPoint("RIGHT", showSel and bar.selBtn or bar.stopBtn, "LEFT", -4, 0)
       bar.pinBtn:Show()
     else
       bar.pinBtn:Hide()
     end
 
+    -- Dynamically anchor topTxt RIGHT to the leftmost visible right-side button
+    local topRightAnchor = showPin and bar.pinBtn or (showSel and bar.selBtn or bar.stopBtn)
+    bar.topTxt:ClearAllPoints()
+    bar.topTxt:SetPoint("TOPLEFT", 10, -6)
+    bar.topTxt:SetPoint("RIGHT", topRightAnchor, "LEFT", -6, 0)
+
+    local showBotBtn = nil
     if activeAlert then
       if activeAlert.kind == "stopped" then
         bar.botTxt:SetText("|cff34d399" .. activeAlert.text .. "|r")
         bar.rescueBtn:Hide()
-        if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
+        if bar.secureStopBtn then
           bar.secureStopBtn:Show()
+          showBotBtn = bar.secureStopBtn
         end
+      elseif activeAlert.kind == "keep_crafting" then
+        bar.botTxt:SetText("|cff34d399" .. activeAlert.text .. "|r")
+        bar.rescueBtn:Hide()
+        if bar.secureStopBtn then bar.secureStopBtn:Hide() end
       elseif activeAlert.kind == "rescue_bag" then
         bar.botTxt:SetText("|cfff2c95c" .. activeAlert.text .. "|r")
         bar.rescueBtn.label:SetText("Select")
         bar.rescueBtn:Show()
-        if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
-          bar.secureStopBtn:Hide()
-        end
+        showBotBtn = bar.rescueBtn
+        if bar.secureStopBtn then bar.secureStopBtn:Hide() end
       else
         bar.botTxt:SetText("|cfff2c95c" .. activeAlert.text .. "|r")
         bar.rescueBtn.label:SetText("+1 to AH")
         bar.rescueBtn:Show()
-        if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
-          bar.secureStopBtn:Hide()
-        end
+        showBotBtn = bar.rescueBtn
+        if bar.secureStopBtn then bar.secureStopBtn:Hide() end
       end
     elseif curAct and curAct.kind == "trainer" and curAct.plan then
       bar.botTxt:SetText("|cff7dd3fcTravel:|r " .. curAct.plan.routeText)
       bar.rescueBtn:Hide()
-      if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
-        bar.secureStopBtn:Hide()
-      end
+      if bar.secureStopBtn then bar.secureStopBtn:Hide() end
     elseif nextAct and nextAct.kind == "trainer" then
       bar.botTxt:SetText("|cfff2c95cNext:|r " .. nextAct.shortTitle .. " — " .. nextAct.trainer.zone)
       bar.rescueBtn:Hide()
-      if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
-        bar.secureStopBtn:Hide()
-      end
+      if bar.secureStopBtn then bar.secureStopBtn:Hide() end
     elseif nextAct and nextAct.step then
       bar.botTxt:SetText(string.format("Next: %d->%d %s", nextAct.step.fromSkill, nextAct.step.toSkill, nextAct.step.recipeName))
       bar.rescueBtn:Hide()
-      if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
-        bar.secureStopBtn:Hide()
-      end
+      if bar.secureStopBtn then bar.secureStopBtn:Hide() end
     else
       bar.botTxt:SetText("Final step — chime & alert will trigger on ding.")
       bar.rescueBtn:Hide()
-      if bar.secureStopBtn and not (InCombatLockdown and InCombatLockdown()) then
-        bar.secureStopBtn:Hide()
-      end
+      if bar.secureStopBtn then bar.secureStopBtn:Hide() end
+    end
+
+    bar.botTxt:ClearAllPoints()
+    bar.botTxt:SetPoint("BOTTOMLEFT", 10, 6)
+    if showBotBtn then
+      bar.botTxt:SetPoint("RIGHT", showBotBtn, "LEFT", -6, 0)
+    else
+      bar.botTxt:SetPoint("RIGHT", bar, "RIGHT", -8, 0)
     end
 
     bar:Show()
   elseif craftBar then
-    craftBar:Hide()
+    if inCombat() then
+      pendingCombatRefresh = true
+    else
+      craftBar:Hide()
+    end
   end
 end
 
 function CraftCompanion.Init()
-  -- Events are coordinated through PlayerSync & Core.lua so zero duplicate handlers exist.
+  if not CreateFrame or combatFrame then
+    return
+  end
+  combatFrame = CreateFrame("Frame")
+  ns.SafeRegisterEvent(combatFrame, "PLAYER_REGEN_ENABLED")
+  combatFrame:SetScript("OnEvent", function()
+    if pendingCombatRefresh then
+      pendingCombatRefresh = false
+      if craftBar and craftBar.secureStopBtn then
+        ensureSecureStopAttributes(craftBar.secureStopBtn)
+      end
+      if not isTradeSkillOpen or craftBarDismissed then
+        if craftBar then craftBar:Hide() end
+      elseif ns.lastResult then
+        CraftCompanion.Refresh(ns.lastResult)
+      end
+    end
+  end)
 end

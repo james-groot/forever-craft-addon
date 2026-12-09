@@ -18,6 +18,7 @@ local routeHeaderSub = nil
 local warningBanner = nil
 local warningText = nil
 local shopFooter = {}
+local syncFeedbackSeq = 0
 
 local FRAME_W = 960
 local FRAME_H = 656
@@ -246,6 +247,9 @@ local function ensureModal()
   modalFrame.tsmModeBtn = tsmModeBtn
 
   modalFrame:Hide()
+  if UISpecialFrames then
+    table.insert(UISpecialFrames, "ForeverCraftImportModal")
+  end
   return modalFrame
 end
 
@@ -354,11 +358,13 @@ function UI.Build()
     if ns.SyncCharacterToWizard then
       local info = ns.SyncCharacterToWizard(true, false)
       if info then
+        syncFeedbackSeq = syncFeedbackSeq + 1
+        local seq = syncFeedbackSeq
         self.label:SetText(info.matchedProf and "|cff34d399Synced!|r" or "|cfff2c95cBags Synced|r")
         self:SetActive(true, not info.matchedProf)
         if C_Timer and C_Timer.After then
           C_Timer.After(1.8, function()
-            if self and self.label then
+            if seq == syncFeedbackSeq and self and self.label then
               self.label:SetText("Sync Char")
               self:SetActive(false, false)
             end
@@ -452,7 +458,7 @@ function UI.Build()
   skillLbl:SetText("Skill")
   skillLbl:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
 
-  local function makeNumInput(parent, width, onCommit)
+  local function makeNumInput(parent, width, onCommit, getCurrentVal)
     local box = makeBox("EditBox", nil, parent)
     box:SetSize(width, 22)
     box:SetFontObject(GameFontHighlightSmall)
@@ -462,13 +468,23 @@ function UI.Build()
     box:SetMaxLetters(3)
     stylePanel(box, C.bgInset, C.borderHi)
     box:SetScript("OnEnterPressed", function(self)
+      self._cancelled = false
       self:ClearFocus()
-      onCommit(tonumber(self:GetText()))
     end)
     box:SetScript("OnEditFocusLost", function(self)
-      onCommit(tonumber(self:GetText()))
+      local val = tonumber(self:GetText())
+      if self._cancelled or not val then
+        self._cancelled = false
+        local cur = getCurrentVal and getCurrentVal()
+        if cur then
+          self:SetText(tostring(cur))
+        end
+        return
+      end
+      onCommit(val)
     end)
     box:SetScript("OnEscapePressed", function(self)
+      self._cancelled = true
       self:ClearFocus()
     end)
     return box
@@ -480,12 +496,19 @@ function UI.Build()
       return
     end
     local clamped = math.max(1, math.min(299, math.floor(val)))
+    if clamped == opts.fromSkill then
+      controls.fromBox:SetText(tostring(clamped))
+      return
+    end
     opts.fromSkill = clamped
     opts.autoSkill = false
     if opts.toSkill <= clamped then
       opts.toSkill = math.min(300, clamped + 1)
     end
     triggerSolve()
+  end, function()
+    local opts = getOpts()
+    return opts and opts.fromSkill or 1
   end)
   fromBox:SetPoint("LEFT", skillLbl, "RIGHT", 6, 0)
   controls.fromBox = fromBox
@@ -501,11 +524,18 @@ function UI.Build()
       return
     end
     local clamped = math.max(2, math.min(300, math.floor(val)))
+    if clamped == opts.toSkill then
+      controls.toBox:SetText(tostring(clamped))
+      return
+    end
     opts.toSkill = clamped
     if opts.fromSkill >= clamped then
       opts.fromSkill = math.max(1, clamped - 1)
     end
     triggerSolve()
+  end, function()
+    local opts = getOpts()
+    return opts and opts.toSkill or 300
   end)
   toBox:SetPoint("LEFT", arrowLbl, "RIGHT", 5, 0)
   controls.toBox = toBox
@@ -765,13 +795,13 @@ function UI.Build()
   end
 
   r4x = r4x + 12
-  local autoStopBtn = makeFlatButton(wiz, 98, 22, "Auto-Stop Craft", function()
+  local autoStopBtn = makeFlatButton(wiz, 82, 22, "Stop Alert", function()
     local opts = getOpts()
     if opts then
       opts.autoStopCraft = not (opts.autoStopCraft ~= false)
       triggerSolve()
     end
-  end, "Automatically stop multi-craft queues when you ding the target skill for the next recipe")
+  end, "Chime + center-screen banner + 1-click Stop Cast button when you ding the target skill for the next step")
   autoStopBtn:SetPoint("TOPLEFT", r4x, r4y)
   controls.autoStopBtn = autoStopBtn
 
@@ -933,6 +963,15 @@ function UI.Build()
   hideDoneBtn:SetPoint("RIGHT", tsmBtn, "LEFT", -4, 0)
   controls.hideDoneBtn = hideDoneBtn
 
+  local resetChecksBtn = makeFlatButton(rightHdr, 42, 20, "Reset", function()
+    if ns.ClearManualChecks then
+      ns.ClearManualChecks()
+    end
+  end, "Clear manual check-offs and +1 AH top-ups")
+  resetChecksBtn:SetPoint("RIGHT", hideDoneBtn, "LEFT", -4, 0)
+  resetChecksBtn:Hide()
+  controls.resetChecksBtn = resetChecksBtn
+
   local shopScroll = CreateFrame("ScrollFrame", "ForeverCraftShopScroll", rightPanel, "UIPanelScrollFrameTemplate")
   shopScroll:SetPoint("TOPLEFT", 2, -32)
   shopScroll:SetPoint("BOTTOMRIGHT", -24, 72)
@@ -1007,7 +1046,7 @@ local function getOrCreateRouteRow(idx)
   row.noteTxt = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   applyCompactFont(row.noteTxt, 10)
   row.noteTxt:SetPoint("TOPLEFT", 72, -21)
-  row.noteTxt:SetWidth(242)
+  row.noteTxt:SetWidth(194)
   row.noteTxt:SetJustifyH("LEFT")
   row.noteTxt:SetWordWrap(true)
 
@@ -1457,7 +1496,12 @@ function UI.Render(result)
   end
 
   -- Build explicit action timeline (interleaving Trainer/Travel action rows with Craft steps)
-  local timeline = ns.BuildActionTimeline and ns.BuildActionTimeline(result, mySkill, myMaxSkill) or {}
+  -- In manual planning mode (Auto OFF + player skill outside chosen range), show neutral planning view
+  local trackSkill, trackMax = mySkill, myMaxSkill
+  if savedOpts and savedOpts.autoSkill == false and mySkill and (mySkill < opts.fromSkill or mySkill >= opts.toSkill) then
+    trackSkill, trackMax = nil, nil
+  end
+  local timeline = ns.BuildActionTimeline and ns.BuildActionTimeline(result, trackSkill, trackMax) or {}
   if #timeline == 0 then
     for i = 1, #result.steps do
       timeline[i] = {
@@ -1548,7 +1592,7 @@ function UI.Render(result)
       local st = act.step
       row._step = st
       row.nameTxt:SetWidth(194)
-      row.noteTxt:SetWidth(242)
+      row.noteTxt:SetWidth(194)
       if row.pinBtn then
         row.pinBtn:Hide()
       end
@@ -1606,7 +1650,10 @@ function UI.Render(result)
       local subQty = st.craftSigma >= 1
         and string.format("\n|cff6f788c+/-%d %s|r", math.floor(st.craftSigma + 0.5), stepDur)
         or ("\n|cff6f788c" .. stepDur .. "|r")
-      row.qtyTxt:SetText("|cffdce1ec" .. tostring(st.crafts) .. "x|r" .. subQty)
+      local qtyMain = (st.extraCrafted and st.extraCrafted > 0)
+        and string.format("|cffdce1ec%d|r|cff34d399+%d|r", st.crafts, st.extraCrafted)
+        or ("|cffdce1ec" .. tostring(st.crafts) .. "x|r")
+      row.qtyTxt:SetText(qtyMain .. subQty)
 
       -- Mats per craft
       local matLines = {}
@@ -1633,8 +1680,10 @@ function UI.Render(result)
         row.costTxt:SetText(costLine)
       end
 
-      local matHeight = math.max(1, #st.materials) * 13 + 12
-      local noteHeight = (wrappedLines > 0) and (22 + wrappedLines * 13) or 28
+      local rawMatH = (row.matsTxt.GetStringHeight and row.matsTxt:GetStringHeight()) or 0
+      local rawNoteH = (row.noteTxt.GetStringHeight and row.noteTxt:GetStringHeight()) or 0
+      local matHeight = math.max(math.max(1, #st.materials) * 13 + 12, math.ceil(rawMatH) + 12)
+      local noteHeight = (wrappedLines > 0) and math.max(22 + wrappedLines * 13, math.ceil(rawNoteH) + 24) or 28
       local rowH = math.max(36, matHeight, noteHeight)
       row:SetHeight(rowH)
       row:ClearAllPoints()
@@ -1773,29 +1822,33 @@ function UI.Render(result)
   end
   shopScrollChild:SetHeight(math.max(1, sy))
 
-  -- Shopping footer summary
-  local upfrontCash = ahTotal + vendorTotal
-  shopFooter.upfrontL:SetText(opts.useBags and "Remaining cash (AH + vend)" or "Upfront gold (AH + vend)")
-  shopFooter.upfrontR:SetText(FormatCopper(upfrontCash, { muted = true }))
-
-  if opts.useBags and t.bagSavings > 0 then
-    shopFooter.creditL:SetText("Saved by bags + sell/DE")
-    shopFooter.creditR:SetText(FormatCopper(t.bagSavings + totalSellBack, { forceMinus = true, creditTone = true }))
-  else
-    local footLbl = "Vendor sell-back"
-    if deRec > 0 and t.ahResaleValue > 0 then
-      footLbl = "Sell-back / DE / AH"
-    elseif deRec > 0 then
-      footLbl = "Sell-back & DE"
-    elseif t.ahResaleValue > 0 then
-      footLbl = "Sell-back & AH resale"
+  if controls.resetChecksBtn then
+    if ns.HasShoppingOverrides and ns.HasShoppingOverrides() then
+      controls.resetChecksBtn:Show()
+    else
+      controls.resetChecksBtn:Hide()
     end
-    shopFooter.creditL:SetText(footLbl)
-    shopFooter.creditR:SetText(FormatCopper(totalSellBack, { forceMinus = totalSellBack > 0, creditTone = totalSellBack > 0 }))
   end
 
-  shopFooter.netL:SetText(opts.useBags and "Out-of-pocket net" or "Net cost")
-  shopFooter.netR:SetText(FormatCopper(displayNet, { creditTone = displayNet < 0 }))
+  -- Shopping footer summary (reconciled so Row 1 - Row 2 == Row 3!)
+  local upfrontCash = ahTotal + vendorTotal
+  local remainingNet = upfrontCash - totalSellBack
+  shopFooter.upfrontL:SetText(opts.useBags and "Remaining to buy (AH + vend)" or "Upfront gold (AH + vend)")
+  shopFooter.upfrontR:SetText(FormatCopper(upfrontCash, { muted = true }))
+
+  local footLbl = "Vendor sell-back"
+  if deRec > 0 and t.ahResaleValue > 0 then
+    footLbl = "Sell-back / DE / AH"
+  elseif deRec > 0 then
+    footLbl = "Sell-back & DE"
+  elseif t.ahResaleValue > 0 then
+    footLbl = "Sell-back & AH resale"
+  end
+  shopFooter.creditL:SetText(footLbl)
+  shopFooter.creditR:SetText(FormatCopper(totalSellBack, { forceMinus = totalSellBack > 0, creditTone = totalSellBack > 0 }))
+
+  shopFooter.netL:SetText(opts.useBags and "Remaining net (after sell)" or "Net cost")
+  shopFooter.netR:SetText(FormatCopper(remainingNet, { creditTone = remainingNet < 0 }))
 end
 
 function UI.Show()

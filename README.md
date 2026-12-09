@@ -13,7 +13,7 @@ Live profession leveling optimizer addon for **World of Warcraft: Forever** (Cla
   - Automatically reads your character's learned professions, exact current skill level, faction, and bags + cached bank while preserving your saved configuration across reloads.
   - **Docked Auction House Click-Buy Drawer:** Auto-docks to the AH with a 2-click Quote → Buy commodity loop, >25% price-spike guard, session in-mail tracking, manual check-off, Auctionator quick-push, and 1-click Merchant vendor mat auto-buy.
   - **Trainer Waypoints + Flight & Boat Routing:** Click `[Pin]` on any trainer step (or `/fc trainer`) to drop a native Blizzard map pin + SuperTrack arrow (and TomTom pin) with faction-aware flight path, boat, zeppelin, and tram routes (Shift-click pins the departure dock/zeppelin).
-  - **Optional Mini-HUD & Crafting Bar:** Compact draggable Mini-HUD (`/fc mini`) showing current + next step, docked Professions companion bar, **Auto-Stop on Overcraft** when you ding the target skill, and **"Short 1 Ding" rescue** alerts.
+  - **Optional Mini-HUD & Crafting Bar:** Compact draggable Mini-HUD (`/fc mini`) showing current + next step, docked Professions companion bar, **Stop Alert** (chime + center-screen banner + 1-click secure `Stop Cast` button when you ding the next step), and **"Short 1 Ding" rescue** alerts.
   - Shared `FC1:...` config Import/Export string + `TSM` shopping export.
 
 ## Installation

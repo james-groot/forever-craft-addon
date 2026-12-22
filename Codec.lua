@@ -19,6 +19,48 @@ local function normalizeTimeValue(raw)
   return 0
 end
 
+local function clampInt(raw, lo, hi)
+  return math.max(lo, math.min(hi, math.floor(raw)))
+end
+
+local function encodePinnedSegments(segs)
+  if type(segs) ~= "table" or #segs == 0 then
+    return "_"
+  end
+  local parts = {}
+  for i = 1, #segs do
+    local s = segs[i]
+    if type(s) == "table" and s.fromSkill and s.toSkill and s.recipeId and s.toSkill > s.fromSkill then
+      parts[#parts + 1] = string.format(
+        "%d-%d-%d",
+        clampInt(s.fromSkill, 1, 299),
+        clampInt(s.toSkill, 2, 300),
+        math.floor(s.recipeId)
+      )
+    end
+  end
+  return #parts > 0 and table.concat(parts, ",") or "_"
+end
+
+local function decodePinnedSegments(raw)
+  if type(raw) ~= "string" or raw == "" or raw == "_" then
+    return nil
+  end
+  local out = {}
+  for entry in raw:gmatch("[^,]+") do
+    local f, t, rid = entry:match("^(%d+)%-(%d+)%-(%d+)$")
+    if f and t and rid then
+      local fromSkill = clampInt(tonumber(f), 1, 299)
+      local toSkill = clampInt(tonumber(t), fromSkill + 1, 300)
+      local recipeId = tonumber(rid)
+      if recipeId and recipeId > 0 then
+        out[#out + 1] = { fromSkill = fromSkill, toSkill = toSkill, recipeId = recipeId }
+      end
+    end
+  end
+  return #out > 0 and out or nil
+end
+
 function Codec.EncodeConfig(opts)
   local timeVal = normalizeTimeValue(opts.timeValueGoldPerHour or 0)
   local deFlag = opts.includeDisenchant == true and 1 or 0
@@ -39,10 +81,23 @@ function Codec.EncodeConfig(opts)
     opts.includeAhResale and 1 or 0
   )
 
-  if timeVal == 0 and deFlag == 0 and deRisk == "expected" then
+  local hasMaxR = type(opts.maxRecipes) == "number" and opts.maxRecipes >= 1
+  local hasGS = type(opts.goldSpeed) == "number"
+  local hasAfk = type(opts.afkWeight) == "number" and opts.afkWeight > 0
+  local pinsEnc = encodePinnedSegments(opts.pinnedSegments)
+  local hasV2 = hasMaxR or hasGS or hasAfk or pinsEnc ~= "_"
+
+  if not hasV2 and timeVal == 0 and deFlag == 0 and deRisk == "expected" then
     return base
   end
-  return string.format("%s:%d:%d:%s", base, timeVal, deFlag, deRisk)
+  local ext = string.format("%s:%d:%d:%s", base, timeVal, deFlag, deRisk)
+  if not hasV2 then
+    return ext
+  end
+  local maxR = hasMaxR and clampInt(opts.maxRecipes, 1, 100) or 0
+  local gs = hasGS and clampInt(opts.goldSpeed, 0, 100) or -1
+  local afk = hasAfk and clampInt(opts.afkWeight, 0, 100) or 0
+  return string.format("%s:%d:%d:%d:%s", ext, maxR, gs, afk, pinsEnc)
 end
 
 function Codec.DecodeConfig(str)
@@ -83,7 +138,7 @@ function Codec.DecodeConfig(str)
   local includeDe = tonumber(parts[12]) == 1
   local deRisk = VALID_DE_RISK[parts[13]] and parts[13] or "expected"
 
-  return {
+  local cfg = {
     profession = prof,
     fromSkill = fromSkill,
     toSkill = toSkill,
@@ -96,7 +151,34 @@ function Codec.DecodeConfig(str)
     timeValueGoldPerHour = timeVal,
     includeDisenchant = includeDe,
     deRisk = deRisk,
-  }, nil
+  }
+
+  if #parts >= 14 then
+    local maxRRaw = tonumber(parts[14])
+    if maxRRaw and maxRRaw >= 1 then
+      cfg.maxRecipes = clampInt(maxRRaw, 1, 100)
+    else
+      cfg.maxRecipes = nil
+    end
+    if parts[15] ~= nil then
+      local gsRaw = tonumber(parts[15])
+      if gsRaw and gsRaw >= 0 then
+        cfg.goldSpeed = clampInt(gsRaw, 0, 100)
+      end
+    end
+    if parts[16] ~= nil then
+      local afkRaw = tonumber(parts[16])
+      if afkRaw and afkRaw >= 0 then
+        cfg.afkWeight = clampInt(afkRaw, 0, 100)
+      end
+    end
+    local pins = decodePinnedSegments(parts[17])
+    if pins then
+      cfg.pinnedSegments = pins
+    end
+  end
+
+  return cfg, nil
 end
 
 function Codec.FormatTsmString(ahShoppingList)

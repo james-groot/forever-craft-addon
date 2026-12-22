@@ -4,6 +4,7 @@
 local _, ns = ...
 
 ns.ADDON_VERSION = "1.4.0"
+ns.ENGINE_API_VERSION = 2
 ns.DATA_PACK_VERSION = nil
 ns.DATA_GENERATED_AT = nil
 ns.SNAPSHOT_UPDATED_AT = nil
@@ -20,6 +21,12 @@ ns.BALANCE_PRESETS = {
   { id = "fastest", label = "Fastest", greenTolerance = "none", trainerOnly = true, rngRisk = "safe" },
   { id = "balanced", label = "Balanced", greenTolerance = "full", trainerOnly = true, rngRisk = "safe" },
   { id = "cheapest", label = "Cheapest", greenTolerance = "full", trainerOnly = false, rngRisk = "expected" },
+}
+ns.V2_BALANCE_PRESETS = {
+  { id = "afk", label = "Most AFK", goldSpeed = 0, afkWeight = 100, useMinRecipes = true },
+  { id = "balanced", label = "Balanced", goldSpeed = 50, afkWeight = 35, useMinRecipes = false },
+  { id = "cheapest", label = "Cheapest", goldSpeed = 0, afkWeight = 0, useMinRecipes = false },
+  { id = "fastest", label = "Fastest", goldSpeed = 100, afkWeight = 0, useMinRecipes = false },
 }
 ns.ENCHANTING_ROD_MILESTONES = {}
 ns.PROFESSION_TOOLS = {}

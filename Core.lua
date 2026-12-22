@@ -113,6 +113,9 @@ local function initSavedVariables()
   if type(ForeverCraftCharDB.excludedItems) ~= "table" then
     ForeverCraftCharDB.excludedItems = {}
   end
+  if type(ForeverCraftCharDB.pinnedSegments) ~= "table" then
+    ForeverCraftCharDB.pinnedSegments = {}
+  end
 end
 
 local function getOwnedForOptions(opts)
@@ -334,6 +337,7 @@ function ns.RequestOptionChange(label, applyFn)
   -- Unlocked Plan Mode: snapshot before change so we can warn & offer 1-click Undo if owned/bought mats get dropped!
   local prevOpts = deepCopy(ForeverCraftCharDB and ForeverCraftCharDB.options or {})
   local prevDisps = deepCopy(ForeverCraftCharDB and ForeverCraftCharDB.itemDispositions or {})
+  local prevPins = deepCopy(ForeverCraftCharDB and ForeverCraftCharDB.pinnedSegments or {})
   local prevProtected = ns.GetProtectedRouteMats(ns.lastResult)
 
   ns.pendingChange = nil
@@ -370,6 +374,7 @@ function ns.RequestOptionChange(label, applyFn)
           if ForeverCraftCharDB then
             ForeverCraftCharDB.options = prevOpts
             ForeverCraftCharDB.itemDispositions = prevDisps
+            ForeverCraftCharDB.pinnedSegments = prevPins
           end
           ns.orphanWarning = nil
           ns.RecomputeAndRender()
@@ -585,6 +590,65 @@ function ns.ClearExcludedItems()
   end
   ns.RequestOptionChange("Restore skipped AH mats", function()
     ForeverCraftCharDB.excludedItems = {}
+  end)
+end
+
+-- Engine v2: Pinned Step Segments (wrapped in RequestOptionChange for Route Lock + Undo!)
+function ns.GetPinnedSegments(professionSlug)
+  if not ForeverCraftCharDB or type(ForeverCraftCharDB.pinnedSegments) ~= "table" then
+    return {}
+  end
+  local prof = professionSlug or (ForeverCraftCharDB.options and ForeverCraftCharDB.options.profession)
+  return ForeverCraftCharDB.pinnedSegments[prof] or {}
+end
+
+function ns.PinStepAlternative(alt)
+  if not ForeverCraftCharDB or type(alt) ~= "table" then
+    return false
+  end
+  local fromS = tonumber(alt.fromSkill)
+  local toS = tonumber(alt.toSkill)
+  local recipeId = tonumber(alt.recipeId)
+  if not fromS or not toS or not recipeId or toS <= fromS then
+    return false
+  end
+  local lbl = "Pin " .. tostring(alt.recipeName or ("Recipe " .. tostring(recipeId)))
+  ns.RequestOptionChange(lbl, function()
+    ForeverCraftCharDB.pinnedSegments = ForeverCraftCharDB.pinnedSegments or {}
+    local prof = ForeverCraftCharDB.options and ForeverCraftCharDB.options.profession or "tailoring"
+    local existing = ForeverCraftCharDB.pinnedSegments[prof] or {}
+    local updated = {}
+    for i = 1, #existing do
+      local seg = existing[i]
+      if seg and (seg.toSkill <= fromS or seg.fromSkill >= toS) then
+        updated[#updated + 1] = seg
+      end
+    end
+    updated[#updated + 1] = {
+      fromSkill = math.floor(fromS),
+      toSkill = math.floor(toS),
+      recipeId = math.floor(recipeId),
+    }
+    table.sort(updated, function(a, b)
+      if a.fromSkill ~= b.fromSkill then
+        return a.fromSkill < b.fromSkill
+      end
+      return a.toSkill < b.toSkill
+    end)
+    ForeverCraftCharDB.pinnedSegments[prof] = updated
+  end)
+  return true
+end
+
+function ns.ClearPinnedSegments(professionSlug)
+  if not ForeverCraftCharDB then
+    return
+  end
+  local prof = professionSlug or (ForeverCraftCharDB.options and ForeverCraftCharDB.options.profession)
+  ns.RequestOptionChange("Clear pinned steps", function()
+    if type(ForeverCraftCharDB.pinnedSegments) == "table" and prof then
+      ForeverCraftCharDB.pinnedSegments[prof] = nil
+    end
   end)
 end
 
@@ -851,6 +915,7 @@ function ns.RecomputeAndRender()
     end
   else
     local faction = ns.PlayerSync and ns.PlayerSync.GetPlayerFaction() or "alliance"
+    local profPins = ForeverCraftCharDB.pinnedSegments and ForeverCraftCharDB.pinnedSegments[opts.profession] or nil
     local solverOpts = {
       profession = opts.profession,
       fromSkill = opts.fromSkill,
@@ -865,6 +930,10 @@ function ns.RecomputeAndRender()
       timeValueGoldPerHour = opts.timeValueGoldPerHour,
       includeDisenchant = opts.includeDisenchant,
       deRisk = opts.deRisk,
+      maxRecipes = opts.maxRecipes,
+      goldSpeed = opts.goldSpeed,
+      afkWeight = opts.afkWeight,
+      pinnedSegments = (type(profPins) == "table" and #profPins > 0) and profPins or nil,
       useBags = opts.useBags,
       bagAware = opts.useBags == true,
       itemDispositions = ForeverCraftCharDB.itemDispositions,
@@ -889,8 +958,20 @@ function ns.RecomputeAndRender()
   result.preFlightAlerts = ns.Solver.GetPreFlightChecks(result, owned, playerLevel)
 
   ns.lastResult = result
+  ns.currentResult = result
   publishAltNeeds(result)
   ns.RefreshAllViews()
+end
+
+ns.lastScanProgress = nil
+function ns.OnScanProgress(progress)
+  ns.lastScanProgress = progress
+  if ns.UI and ns.UI.UpdateScanProgress then
+    ns.UI.UpdateScanProgress(progress)
+  end
+  if ns.AHDrawer and ns.AHDrawer.UpdateScanProgress then
+    ns.AHDrawer.UpdateScanProgress(progress)
+  end
 end
 
 function ns.OnPricesUpdated()

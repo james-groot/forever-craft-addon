@@ -1,7 +1,8 @@
--- Solver.lua — Exact Lua 5.1 port of apps/forever-craft/src/lib/optimizer.ts
--- 3-pass fixed-point DP with intermediate reuse coupling, order-book curves,
--- closed-loop geometric RNG risk margins, Working Overtime, pattern amortization,
--- Enchanting rod milestones, and optional live bag subtraction.
+-- Solver.lua — Exact Lua 5.1 mirror of forever-craft-site/src/lib/optimizer.ts (Engine v2)
+-- True (skill, recipe) Viterbi DP with O(1) top-2 min-switch trick,
+-- deterministic per-skill intermediate creditFrac (Bellman optimal),
+-- bounded-layer maxRecipes cap, goldSpeed (0..100), afkWeight (0..100),
+-- pinnedSegments, exact Pareto routeBounds, and <1ms 3D Pareto per-step alternatives.
 local _, ns = ...
 
 local Solver = {}
@@ -12,6 +13,7 @@ local math_ceil = math.ceil
 local math_max = math.max
 local math_min = math.min
 local math_sqrt = math.sqrt
+local math_abs = math.abs
 local table_sort = table.sort
 local table_concat = table.concat
 local huge = math.huge
@@ -20,6 +22,8 @@ local SWITCH_PENALTY_COPPER = 8
 local AH_CUT_MULTIPLIER = 0.95
 local LIQUID_RESALE_MIN_SOLD_PER_DAY = 15
 local LIQUID_RESALE_MIN_VOL = 10
+local MAX_DP_SEGMENTS = 25
+local MAX_ALTERNATIVES_PER_STEP = 5
 
 local GREEN_MIN_PROB = {
   none = 0.65,
@@ -133,6 +137,43 @@ end
 
 local function round1(x)
   return math_floor(x * 10 + 0.5) / 10
+end
+
+local function clamp(x, lo, hi)
+  return math_max(lo, math_min(hi, x))
+end
+
+local function switchPenaltyForAfk(afkWeight)
+  if afkWeight <= 0 then
+    return SWITCH_PENALTY_COPPER
+  end
+  return SWITCH_PENALTY_COPPER + afkWeight * 200
+end
+
+local function frictionPerCraftForAfk(hasResult, isNonStack, afkWeight)
+  if afkWeight <= 0 then
+    return 0
+  end
+  if not hasResult then
+    return afkWeight * 2
+  end
+  if isNonStack then
+    return afkWeight * 1.5
+  end
+  return 0
+end
+
+local function goldSpeedToGph(goldSpeed)
+  return (clamp(goldSpeed, 0, 100) / 100) * 120
+end
+
+local function skillBucket(skill)
+  if skill >= 250 then return 5 end
+  if skill >= 200 then return 4 end
+  if skill >= 140 then return 3 end
+  if skill >= 100 then return 2 end
+  if skill >= 50 then return 1 end
+  return 0
 end
 
 function Solver.SkillUpProbability(recipe, skill, workingOvertimeRank)
@@ -324,15 +365,7 @@ local function resolveStepDisenchantInfo(evalResult, vendorPerItem, count, deRis
   }
 end
 
---- Main optimizer entrypoint.
---- priceLookup: function(itemId) -> curve tuple {c10,c50,c200,c500,c1000,med,vol,soldPerDay?} or nil
---- priceSourceKind: "blizzard" | "scan" | "aux" | "auctionator" | "tsm" | "forever-ah"
---- options: {
----   profession, fromSkill, toSkill, faction,
----   workingOvertimeRank, vendorDiscountPct,
----   trainerOnly, greenTolerance, rngRisk, includeAhResale, useBags
---- }
---- ownedCounts: optional table { [itemId] = count } from bags/bank
+--- Main optimizer entrypoint (Engine v2 Viterbi DP).
 function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts)
   local UnitCostForQuantity = ns.Pricing.UnitCostForQuantity
   local Items = ns.Items or {}
@@ -349,9 +382,20 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   local includeAhResale = options.includeAhResale == true
   local tvRaw = options.timeValueGoldPerHour or 0
   local timeValueGoldPerHour = (tvRaw == 30 or tvRaw == 60 or tvRaw == 120) and tvRaw or 0
+
+  local hasGoldSpeed = (type(options.goldSpeed) == "number" and options.goldSpeed == options.goldSpeed)
+  local goldSpeed = hasGoldSpeed and clamp(round(options.goldSpeed), 0, 100) or nil
+  local effectiveTimeGph = hasGoldSpeed and goldSpeedToGph(options.goldSpeed) or timeValueGoldPerHour
+  local afkWeight = (type(options.afkWeight) == "number" and options.afkWeight == options.afkWeight)
+    and clamp(round(options.afkWeight), 0, 100) or 0
+  local maxRecipesOpt = (type(options.maxRecipes) == "number" and options.maxRecipes >= 1)
+    and math_floor(options.maxRecipes) or nil
+
   local includeDisenchant = options.includeDisenchant == true
   local deRisk = (options.deRisk == "safe") and "safe" or "expected"
   local deZ = (deRisk == "safe") and 1 or 0
+  local riskZ = RNG_RISK_Z[rngRisk] or 0
+  local minAllowedProb = GREEN_MIN_PROB[greenTolerance] or 0.01
   local useBags = options.useBags == true
   local bagAware = options.bagAware == true and useBags
   local itemDispositions = type(options.itemDispositions) == "table" and options.itemDispositions or {}
@@ -360,14 +404,27 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
 
   local rawRecipes = (ns.RecipesByProfession and ns.RecipesByProfession[profession]) or {}
 
+  local function isNonStackable(r)
+    local res = r[R_RESULT]
+    if not res then
+      return false
+    end
+    local resId = res[RES_ID]
+    local resIt = resId and Items[resId] or nil
+    local resIsBag = resIt and resIt[I_ISBAG] == true or false
+    return (res[RES_NONSTACK] == true) or resIsBag
+  end
+
   -- Filter recipes by faction & exclude long cooldowns (>= 1h)
   local profRecipes = {}
+  local recipeById = {}
   for i = 1, #rawRecipes do
     local r = rawRecipes[i]
     local rf = r[R_FACTION]
     local cd = r[R_COOLDOWN]
     if (not rf or faction == "neutral" or rf == faction) and (not cd or cd < 3600000) then
       profRecipes[#profRecipes + 1] = r
+      recipeById[r[R_ID]] = r
     end
   end
 
@@ -400,14 +457,38 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
 
   -- Mandatory Enchanting rod milestones inside [fromSkill, toSkill)
   local mandatoryBySkill = {}
+  local rodMilestoneIds = {}
   if profession == "enchanting" and ns.ENCHANTING_ROD_MILESTONES then
     for i = 1, #ns.ENCHANTING_ROD_MILESTONES do
       local m = ns.ENCHANTING_ROD_MILESTONES[i]
+      rodMilestoneIds[m.recipeId] = true
       if m.minSkill >= fromSkill and m.minSkill < toSkill then
-        for j = 1, #profRecipes do
-          if profRecipes[j][R_ID] == m.recipeId then
-            mandatoryBySkill[m.minSkill] = profRecipes[j]
-            break
+        local rod = recipeById[m.recipeId]
+        if rod then
+          mandatoryBySkill[m.minSkill] = rod
+        end
+      end
+    end
+  end
+
+  -- Normalize user-pinned segments inside [fromSkill, toSkill)
+  local pinAtSkill = {}
+  local pinnedRecipes = {}
+  local normalizedPins = {}
+  if type(options.pinnedSegments) == "table" and #options.pinnedSegments > 0 then
+    for i = 1, #options.pinnedSegments do
+      local seg = options.pinnedSegments[i]
+      local r = seg and seg.recipeId and recipeById[seg.recipeId] or nil
+      if r and r[R_SOURCE] ~= "bop_or_rep" then
+        local lo = math_max(fromSkill, math_floor(seg.fromSkill or fromSkill))
+        local hi = math_min(toSkill, math_floor(seg.toSkill or fromSkill))
+        if hi > lo then
+          normalizedPins[#normalizedPins + 1] = { fromSkill = lo, toSkill = hi, recipeId = r[R_ID] }
+          pinnedRecipes[r[R_ID]] = true
+          for s = lo, hi - 1 do
+            if not mandatoryBySkill[s] and r[R_MIN] <= s and s < r[R_GREY] then
+              pinAtSkill[s] = r
+            end
           end
         end
       end
@@ -461,9 +542,6 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       return nil, nil
     end
 
-    -- Sunk-cost bag awareness: when re-planning with owned mats in bags/bank,
-    -- price owned units at vendor salvage value (never above market) so the DP
-    -- naturally consumes mats you already bought instead of stranding them.
     if bagAware then
       local owned = ownedCounts[itemId] or 0
       if owned > 0 then
@@ -543,7 +621,6 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       return vendorSell, (vendorSell > 0 and "vendor" or "none")
     end
     if disp == "de" then
-      -- Handled in getDpResalePerUnit / final accounting
       return vendorSell, (vendorSell > 0 and "vendor" or "none")
     end
     if includeAhResale and res[RES_LIQUID] then
@@ -597,15 +674,15 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     return math_max(baseVal, floorPerUnit)
   end
 
-  local function getTimePenaltyPerCraft(recipe)
-    if timeValueGoldPerHour <= 0 then
+  local function getTimePenaltyPerCraft(recipe, gph)
+    if gph <= 0 then
       return 0
     end
     local castMs = (recipe[R_CASTMS] and recipe[R_CASTMS] > 0) and recipe[R_CASTMS] or 3000
-    return (castMs * timeValueGoldPerHour) / 360
+    return (castMs * gph) / 360
   end
 
-  local function quoteMaterial(itemId, atSkill, estQtyMap, allowedPatterns, visited)
+  local function quoteMaterial(itemId, atSkill, estQtyMap, allowedPatterns, timeGphForSub, visited)
     local estQty = estQtyMap[itemId] or 50
     local directCost, directSource = getDirectQuote(itemId, estQty)
 
@@ -618,8 +695,6 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     then
       local mats = producer[R_MATS]
       local allowConversion = true
-      -- Guard high-ratio raw salvage conversions (e.g. 3x Scraps -> Light Leather, 6x Heavy -> Thick)
-      -- when direct premade stock exists and raw AH supply depth is thinner than needed (or scalar vol=0).
       if directCost and #mats == 1 and mats[1][2] >= 3 then
         local rawCurve = priceLookup(mats[1][1])
         local rawVol = rawCurve and rawCurve[7] or 0
@@ -630,11 +705,20 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       end
 
       if allowConversion then
-        local nextVisited = copySetWith(visited, itemId)
+        local nextVisited = nil
         local craftTotal = 0
         local valid = true
         for i = 1, #mats do
-          local subCost = quoteMaterial(mats[i][1], atSkill, estQtyMap, allowedPatterns, nextVisited)
+          local mid = mats[i][1]
+          local subCost
+          if producerByItem[mid] then
+            if not nextVisited then
+              nextVisited = copySetWith(visited, itemId)
+            end
+            subCost = quoteMaterial(mid, atSkill, estQtyMap, allowedPatterns, timeGphForSub, nextVisited)
+          else
+            subCost = getDirectQuote(mid, estQtyMap[mid] or 50)
+          end
           if not subCost then
             valid = false
             break
@@ -642,7 +726,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
           craftTotal = craftTotal + subCost * mats[i][2]
         end
         if valid then
-          local craftUnit = round((craftTotal + getTimePenaltyPerCraft(producer)) / producer[R_OUTQTY])
+          local craftUnit = round((craftTotal + getTimePenaltyPerCraft(producer, timeGphForSub)) / producer[R_OUTQTY])
           if not directCost or craftUnit <= directCost then
             return craftUnit, "crafted", producer
           end
@@ -653,11 +737,11 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     return directCost, directSource, nil
   end
 
-  local function craftGrossCost(recipe, atSkill, estQtyMap, allowedPatterns)
+  local function craftGrossCost(recipe, atSkill, estQtyMap, allowedPatterns, timeGphForSub)
     local total = 0
     local mats = recipe[R_MATS]
     for i = 1, #mats do
-      local qCost = quoteMaterial(mats[i][1], atSkill, estQtyMap, allowedPatterns, nil)
+      local qCost = quoteMaterial(mats[i][1], atSkill, estQtyMap, allowedPatterns, timeGphForSub, nil)
       if not qCost then
         return nil
       end
@@ -666,53 +750,114 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     return total
   end
 
-  local function runPass(eligibleRecipes, allowedPatterns, downstreamDemand, estQtyMap, prevRecipeCrafts, fallbackRecipes)
-    local chosenBySkill = {}
-    local skillCost = {}
-    local gaps = {}
-    local creditedSoFar = {}
-    local prevRecipeId = nil
-    local totalEstimatedCost = 0
+  -- Precompute deterministic per-skill creditFrac[itemId][s] in [0, 1] before each DP pass
+  local function buildCreditFractions(downstreamDemand)
+    local fracs = {}
+    for outId, budget in pairs(downstreamDemand) do
+      if budget > 0 then
+        local producer = producerByItem[outId]
+        if producer then
+          local remaining = budget
+          local lo = math_max(fromSkill, producer[R_MIN])
+          local hi = math_min(toSkill, producer[R_GREY])
+          local perSkill = {}
+          local anySet = false
+          for s = lo, hi - 1 do
+            if remaining <= 0 then
+              break
+            end
+            local exp = Solver.RiskAdjustedCraftsAtSkill(producer, s, workingOvertimeRank, rngRisk)
+            if exp < huge then
+              local produced = exp * producer[R_OUTQTY]
+              if produced > 0 then
+                local take = math_min(produced, remaining)
+                perSkill[s] = take / produced
+                remaining = remaining - take
+                anySet = true
+              end
+            end
+          end
+          if anySet then
+            fracs[outId] = perSkill
+          end
+        end
+      end
+    end
+    return fracs
+  end
+
+  -- Build cached per-skill matrix M of candidate recipes & pure gold/craft metrics
+  local function buildCostMatrix(eligibleRecipes, allowedPatterns, creditFracByItem, estQtyMap, prevRecipeCrafts, fallbackRecipes, timeGphForSub)
+    local poolIdxById = {}
+    local poolRecipes = {}
+    local function registerPool(r)
+      local rid = r[R_ID]
+      local existing = poolIdxById[rid]
+      if existing ~= nil then
+        return existing
+      end
+      local idx = #poolRecipes + 1
+      poolRecipes[idx] = r
+      poolIdxById[rid] = idx
+      return idx
+    end
+
+    for i = 1, #eligibleRecipes do registerPool(eligibleRecipes[i]) end
+    if fallbackRecipes then
+      for i = 1, #fallbackRecipes do registerPool(fallbackRecipes[i]) end
+    end
+    for _, r in pairs(mandatoryBySkill) do registerPool(r) end
+    for _, r in pairs(pinAtSkill) do registerPool(r) end
 
     local grossMemo = {}
+    local replMemo = {}
     local NIL_SENTINEL = false
+
     local function cachedGrossCost(r, skill)
-      local bucket = (skill >= 250 and 5)
-        or (skill >= 200 and 4)
-        or (skill >= 140 and 3)
-        or (skill >= 100 and 2)
-        or (skill >= 50 and 1)
-        or 0
-      local key = r[R_ID] * 8 + bucket
+      local key = r[R_ID] * 8 + skillBucket(skill)
       local cached = grossMemo[key]
       if cached ~= nil then
         return cached == NIL_SENTINEL and nil or cached
       end
-      local val = craftGrossCost(r, skill, estQtyMap, allowedPatterns)
+      local val = craftGrossCost(r, skill, estQtyMap, allowedPatterns, timeGphForSub)
       grossMemo[key] = (val == nil) and NIL_SENTINEL or val
       return val
     end
 
-    local minAllowedProb = GREEN_MIN_PROB[greenTolerance] or 0.01
+    local function cachedReplCost(itemId, skill)
+      local key = itemId * 8 + skillBucket(skill)
+      local cached = replMemo[key]
+      if cached ~= nil then
+        return cached == NIL_SENTINEL and nil or cached
+      end
+      local val = quoteMaterial(itemId, skill, estQtyMap, allowedPatterns, timeGphForSub, nil)
+      replMemo[key] = (val == nil) and NIL_SENTINEL or val
+      return val
+    end
 
-    local function evaluateRecipeAtSkill(r, skill, enforceGreenFloor)
+    local function evalCell(r, skill, enforceGreenFloor, bypassGreen)
       local p = Solver.SkillUpProbability(r, skill, workingOvertimeRank)
       if p <= 0 then
         return nil
       end
       local res = r[R_RESULT]
-      local isNeededIntermediate = false
-      if res and usedAsMaterial[res[RES_ID]] then
-        local outId = res[RES_ID]
-        if (downstreamDemand[outId] or 0) > (creditedSoFar[outId] or 0) then
-          isNeededIntermediate = true
+      local outId = res and res[RES_ID] or nil
+      local creditFrac = 0
+      if outId and usedAsMaterial[outId] then
+        local map = creditFracByItem[outId]
+        if map and map[skill] then
+          creditFrac = map[skill]
         end
       end
-      if enforceGreenFloor and p < minAllowedProb and not isNeededIntermediate then
+      local isNeededIntermediate = (creditFrac > 0) and (not rodMilestoneIds[r[R_ID]])
+
+      if not bypassGreen and enforceGreenFloor and p < minAllowedProb and not isNeededIntermediate then
         return nil
       end
 
-      local expCrafts = Solver.RiskAdjustedCraftsAtSkill(r, skill, workingOvertimeRank, rngRisk)
+      local meanCrafts = 1 / p
+      local variance = (p >= 1.0) and 0 or ((1 - p) / (p * p))
+      local expCrafts = (riskZ <= 0 or variance <= 0) and meanCrafts or (meanCrafts + riskZ * 0.28 * math_sqrt(variance))
       if expCrafts == huge then
         return nil
       end
@@ -731,119 +876,476 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       local resaleVal = getDpResalePerUnit(r, estBatchCrafts * r[R_OUTQTY])
       local resalePerCraft = resaleVal * r[R_OUTQTY]
 
-      local creditedUnits = 0
       local effectiveCreditTotal = resalePerCraft * expCrafts
+      if isNeededIntermediate and outId then
+        local producedUnits = expCrafts * r[R_OUTQTY]
+        local creditedUnits = producedUnits * creditFrac
+        local surplusUnits = math_max(0, producedUnits - creditedUnits)
+        local replCost = cachedReplCost(outId, math_max(skill, r[R_MIN]))
+        local unitCredit = math_max(resaleVal, replCost or round(grossPerCraft / r[R_OUTQTY]))
+        effectiveCreditTotal = creditedUnits * unitCredit + surplusUnits * resaleVal
+      end
 
-      if res and usedAsMaterial[res[RES_ID]] then
-        local outId = res[RES_ID]
-        local budget = downstreamDemand[outId] or 0
-        local already = creditedSoFar[outId] or 0
-        local remainingDemand = math_max(0, budget - already)
-        if remainingDemand > 0 then
-          local producedUnits = expCrafts * r[R_OUTQTY]
-          creditedUnits = math_min(producedUnits, remainingDemand)
-          local surplusUnits = math_max(0, producedUnits - creditedUnits)
-
-          local replCost = quoteMaterial(outId, math_max(skill, r[R_MIN]), estQtyMap, allowedPatterns, nil)
-          local unitCredit = math_max(resaleVal, replCost or round(grossPerCraft / r[R_OUTQTY]))
-          effectiveCreditTotal = creditedUnits * unitCredit + surplusUnits * resaleVal
+      local patCostFull = 0
+      local patternAmortizedCost = 0
+      if r[R_SOURCE] ~= "trainer" then
+        local pCost = getPatternAcquisitionCost(r)
+        if not pCost and not allowedPatterns[r[R_ID]] then
+          return nil
+        end
+        if pCost then
+          patCostFull = pCost
+          if not allowedPatterns[r[R_ID]] then
+            patternAmortizedCost = pCost / math_min(20, math_max(1, spanHi - spanLo))
+          end
         end
       end
 
       local grossTotal = grossPerCraft * expCrafts
-      local timeCost = expCrafts * getTimePenaltyPerCraft(r)
-      local patternAmortizedCost = 0
-      if r[R_SOURCE] ~= "trainer" and not allowedPatterns[r[R_ID]] then
-        local pCost = getPatternAcquisitionCost(r)
-        if not pCost then
-          return nil
-        end
-        patternAmortizedCost = pCost / math_min(20, math_max(1, spanHi - spanLo))
-      end
-      local objectiveCost = grossTotal - effectiveCreditTotal + timeCost + patternAmortizedCost
-      return objectiveCost, expCrafts, creditedUnits
+      local goldObj = grossTotal - effectiveCreditTotal + patternAmortizedCost
+      local castMs = (r[R_CASTMS] and r[R_CASTMS] > 0) and r[R_CASTMS] or 3000
+
+      return {
+        rIdx = registerPool(r),
+        recipe = r,
+        recipeId = r[R_ID],
+        goldObj = goldObj,
+        grossAtExp = grossTotal,
+        creditAtExp = effectiveCreditTotal,
+        expCrafts = expCrafts,
+        meanCrafts = meanCrafts,
+        variance = variance,
+        castMs = castMs,
+        hasResult = (res ~= nil),
+        isNonStack = isNonStackable(r),
+        isPattern = (r[R_SOURCE] ~= "trainer"),
+        patternCost = patCostFull,
+        isMandatory = false,
+      }
     end
 
-    local function pickBest(pool, skill, enforceGreenFloor)
-      local bestRecipe, bestScore, bestCost, bestCredited
-      for i = 1, #pool do
-        local r = pool[i]
-        if r[R_MIN] <= skill and skill < r[R_GREY] then
-          local costForPoint, _, creditedUnits = evaluateRecipeAtSkill(r, skill, enforceGreenFloor)
-          if costForPoint then
-            local penalty = (prevRecipeId ~= nil and r[R_ID] ~= prevRecipeId) and SWITCH_PENALTY_COPPER or 0
-            local score = costForPoint + penalty
-            if not bestScore or score < bestScore then
-              bestRecipe = r
-              bestScore = score
-              bestCost = costForPoint
-              bestCredited = creditedUnits
-            end
-          end
-        end
-      end
-      return bestRecipe, bestCost, bestCredited
-    end
-
-    local gapStart = nil
+    local cellsBySkill = {}
+    local bySkillAndIdx = {}
 
     for s = fromSkill, toSkill - 1 do
       local mandatory = mandatoryBySkill[s]
       if mandatory then
-        if gapStart then
-          gaps[#gaps + 1] = { fromSkill = gapStart, toSkill = s }
-          gapStart = nil
-        end
-        local gross = craftGrossCost(mandatory, s, estQtyMap, allowedPatterns) or 0
-        chosenBySkill[s] = mandatory
-        skillCost[s] = gross
-        totalEstimatedCost = totalEstimatedCost + gross
-        prevRecipeId = mandatory[R_ID]
+        local gross = craftGrossCost(mandatory, s, estQtyMap, allowedPatterns, timeGphForSub) or 0
+        local rIdx = registerPool(mandatory)
+        local cell = {
+          rIdx = rIdx,
+          recipe = mandatory,
+          recipeId = mandatory[R_ID],
+          goldObj = gross,
+          grossAtExp = gross,
+          creditAtExp = 0,
+          expCrafts = 1,
+          meanCrafts = 1,
+          variance = 0,
+          castMs = (mandatory[R_CASTMS] and mandatory[R_CASTMS] > 0) and mandatory[R_CASTMS] or 3000,
+          hasResult = (mandatory[R_RESULT] ~= nil),
+          isNonStack = isNonStackable(mandatory),
+          isPattern = (mandatory[R_SOURCE] ~= "trainer"),
+          patternCost = 0,
+          isMandatory = true,
+        }
+        cellsBySkill[s] = { cell }
+        bySkillAndIdx[s] = { [rIdx] = cell }
       else
-        local bestRecipe, bestCost, bestCredited = pickBest(eligibleRecipes, s, true)
-        if not bestRecipe then
-          bestRecipe, bestCost, bestCredited = pickBest(eligibleRecipes, s, false)
-        end
-        if not bestRecipe and fallbackRecipes and #fallbackRecipes > 0 then
-          bestRecipe, bestCost, bestCredited = pickBest(fallbackRecipes, s, true)
-          if not bestRecipe then
-            bestRecipe, bestCost, bestCredited = pickBest(fallbackRecipes, s, false)
+        local pinned = pinAtSkill[s]
+        local usedPin = false
+        if pinned then
+          local pinCell = evalCell(pinned, s, false, true)
+          if pinCell then
+            cellsBySkill[s] = { pinCell }
+            bySkillAndIdx[s] = { [pinCell.rIdx] = pinCell }
+            usedPin = true
           end
         end
 
-        if not bestRecipe then
-          if not gapStart then
-            gapStart = s
+        if not usedPin then
+          local function collect(pool, enforceGreen)
+            local out = {}
+            local seen = {}
+            for i = 1, #pool do
+              local r = pool[i]
+              local rid = r[R_ID]
+              if not rodMilestoneIds[rid] and r[R_MIN] <= s and s < r[R_GREY] and not seen[rid] then
+                local cell = evalCell(r, s, enforceGreen, false)
+                if cell then
+                  seen[rid] = true
+                  out[#out + 1] = cell
+                end
+              end
+            end
+            return out
           end
-          prevRecipeId = nil
-        else
-          if gapStart then
-            gaps[#gaps + 1] = { fromSkill = gapStart, toSkill = s }
-            gapStart = nil
+
+          local cells = collect(eligibleRecipes, true)
+          if #cells == 0 then cells = collect(eligibleRecipes, false) end
+          if #cells == 0 and fallbackRecipes and #fallbackRecipes > 0 then
+            cells = collect(fallbackRecipes, true)
+            if #cells == 0 then cells = collect(fallbackRecipes, false) end
           end
-          chosenBySkill[s] = bestRecipe
-          skillCost[s] = bestCost
-          totalEstimatedCost = totalEstimatedCost + bestCost
-          if bestCredited and bestCredited > 0 and bestRecipe[R_RESULT] then
-            local outId = bestRecipe[R_RESULT][RES_ID]
-            creditedSoFar[outId] = (creditedSoFar[outId] or 0) + bestCredited
+
+          if #cells > 0 then
+            cellsBySkill[s] = cells
+            local map = {}
+            for i = 1, #cells do
+              map[cells[i].rIdx] = cells[i]
+            end
+            bySkillAndIdx[s] = map
           end
-          prevRecipeId = bestRecipe[R_ID]
         end
       end
     end
 
-    if gapStart then
-      gaps[#gaps + 1] = { fromSkill = gapStart, toSkill = toSkill }
+    return {
+      poolRecipes = poolRecipes,
+      cellsBySkill = cellsBySkill,
+      bySkillAndIdx = bySkillAndIdx,
+    }
+  end
+
+  local function computeMinSegments(matrix)
+    local totalSegs = 0
+    local s = fromSkill
+    while s < toSkill do
+      local cells = matrix.cellsBySkill[s]
+      if not cells or #cells == 0 then
+        s = s + 1
+      else
+        local farthest = s + 1
+        for i = 1, #cells do
+          local rIdx = cells[i].rIdx
+          local cur = s + 1
+          while cur < toSkill do
+            local nm = matrix.bySkillAndIdx[cur]
+            if not nm or not nm[rIdx] then
+              break
+            end
+            cur = cur + 1
+          end
+          if cur > farthest then
+            farthest = cur
+          end
+        end
+        totalSegs = totalSegs + 1
+        s = farthest
+      end
+    end
+    return totalSegs
+  end
+
+  local function cellNodeCost(c, timeGph, afk)
+    if c.isMandatory then
+      return c.goldObj
+    end
+    local timeCost = c.expCrafts * getTimePenaltyPerCraft(c.recipe, timeGph)
+    local friction = c.expCrafts * frictionPerCraftForAfk(c.hasResult, c.isNonStack, afk)
+    return c.goldObj + timeCost + friction
+  end
+
+  local function solveViterbiOnMatrix(matrix, timeGph, afk, maxRecipesCap)
+    local swPen = switchPenaltyForAfk(afk)
+    local chosenBySkill = {}
+    local skillCost = {}
+    local gaps = {}
+    local totalEstimatedCost = 0
+
+    local blocks = {}
+    local gapStart = nil
+    local blkStart = nil
+    for s = fromSkill, toSkill - 1 do
+      local cells = matrix.cellsBySkill[s]
+      if not cells or #cells == 0 then
+        if blkStart then
+          blocks[#blocks + 1] = { start = blkStart, stop = s }
+          blkStart = nil
+        end
+        if not gapStart then gapStart = s end
+      else
+        if gapStart then
+          gaps[#gaps + 1] = { fromSkill = gapStart, toSkill = s }
+          gapStart = nil
+        end
+        if not blkStart then blkStart = s end
+      end
+    end
+    if blkStart then blocks[#blocks + 1] = { start = blkStart, stop = toSkill } end
+    if gapStart then gaps[#gaps + 1] = { fromSkill = gapStart, toSkill = toSkill } end
+
+    local clampedMaxRecipes = nil
+    local remainingBudget = maxRecipesCap
+    if maxRecipesCap ~= nil then
+      local minTotal = computeMinSegments(matrix)
+      if maxRecipesCap < minTotal then
+        clampedMaxRecipes = minTotal
+        remainingBudget = minTotal
+      end
     end
 
-    -- Downstream intermediate demand, per-recipe crafts & estimated raw purchase quantities
+    for bIdx = 1, #blocks do
+      local blk = blocks[bIdx]
+      local len = blk.stop - blk.start
+      if remainingBudget == nil then
+        -- Unconstrained O(1) top-2 Viterbi DP
+        local dpPrev = {}
+        local dpPrevRid = {}
+        local backIdx = {}
+
+        for off = 1, len do
+          local s = blk.start + off - 1
+          local cells = matrix.cellsBySkill[s]
+          local dpCurr = {}
+          local dpCurrRid = {}
+          local backRow = {}
+
+          if off == 1 then
+            for i = 1, #cells do
+              local c = cells[i]
+              dpCurr[c.rIdx] = cellNodeCost(c, timeGph, afk)
+              dpCurrRid[c.rIdx] = c.recipeId
+              backRow[c.rIdx] = -1
+            end
+          else
+            local b1Idx, b1Cost, b1Rid = -1, huge, huge
+            local b2Idx, b2Cost, b2Rid = -1, huge, huge
+            for rIdx, cost in pairs(dpPrev) do
+              local rid = dpPrevRid[rIdx]
+              if cost < b1Cost or (cost == b1Cost and rid < b1Rid) then
+                b2Idx, b2Cost, b2Rid = b1Idx, b1Cost, b1Rid
+                b1Idx, b1Cost, b1Rid = rIdx, cost, rid
+              elseif cost < b2Cost or (cost == b2Cost and rid < b2Rid) then
+                b2Idx, b2Cost, b2Rid = rIdx, cost, rid
+              end
+            end
+
+            for i = 1, #cells do
+              local c = cells[i]
+              local nc = cellNodeCost(c, timeGph, afk)
+              local stayCost = dpPrev[c.rIdx]
+              if stayCost == nil then stayCost = huge end
+              local otherIdx = (c.rIdx ~= b1Idx) and b1Idx or b2Idx
+              local otherCost = (c.rIdx ~= b1Idx) and b1Cost or b2Cost
+              local swCost = (otherIdx >= 0) and (otherCost + swPen) or huge
+
+              if stayCost <= swCost then
+                dpCurr[c.rIdx] = stayCost + nc
+                backRow[c.rIdx] = c.rIdx
+              else
+                dpCurr[c.rIdx] = swCost + nc
+                backRow[c.rIdx] = otherIdx
+              end
+              dpCurrRid[c.rIdx] = c.recipeId
+            end
+          end
+
+          backIdx[off] = backRow
+          dpPrev = dpCurr
+          dpPrevRid = dpCurrRid
+        end
+
+        local endIdx, endCost, endRid = -1, huge, huge
+        for rIdx, cost in pairs(dpPrev) do
+          local rid = dpPrevRid[rIdx]
+          if cost < endCost or (cost == endCost and rid < endRid) then
+            endIdx, endCost, endRid = rIdx, cost, rid
+          end
+        end
+
+        local cur = endIdx
+        for off = len, 1, -1 do
+          local s = blk.start + off - 1
+          local cell = matrix.bySkillAndIdx[s][cur]
+          chosenBySkill[s] = cell.recipe
+          local sc = cellNodeCost(cell, timeGph, afk)
+          skillCost[s] = sc
+          totalEstimatedCost = totalEstimatedCost + sc
+          cur = backIdx[off][cur]
+        end
+      else
+        -- Bounded-layer DP: dp[seg][rIdx] with O(1) top-2 switch from seg - 1
+        local blkMin = 0
+        local bs = blk.start
+        while bs < blk.stop do
+          local cells = matrix.cellsBySkill[bs]
+          local far = bs + 1
+          for i = 1, #cells do
+            local rIdx = cells[i].rIdx
+            local cur = bs + 1
+            while cur < blk.stop and matrix.bySkillAndIdx[cur] and matrix.bySkillAndIdx[cur][rIdx] do
+              cur = cur + 1
+            end
+            if cur > far then far = cur end
+          end
+          blkMin = blkMin + 1
+          bs = far
+        end
+        local K = math_max(blkMin, math_min(MAX_DP_SEGMENTS, remainingBudget))
+
+        local dpPrev = {}
+        local dpPrevRid = {}
+        for seg = 1, K do
+          dpPrev[seg] = {}
+          dpPrevRid[seg] = {}
+        end
+        local backSeg = {}
+        local backIdx = {}
+
+        for off = 1, len do
+          local s = blk.start + off - 1
+          local cells = matrix.cellsBySkill[s]
+          local dpCurr = {}
+          local dpCurrRid = {}
+          local bSegRow = {}
+          local bIdxRow = {}
+          for seg = 1, K do
+            dpCurr[seg] = {}
+            dpCurrRid[seg] = {}
+            bSegRow[seg] = {}
+            bIdxRow[seg] = {}
+          end
+
+          if off == 1 then
+            for i = 1, #cells do
+              local c = cells[i]
+              dpCurr[1][c.rIdx] = cellNodeCost(c, timeGph, afk)
+              dpCurrRid[1][c.rIdx] = c.recipeId
+              bSegRow[1][c.rIdx] = 0
+              bIdxRow[1][c.rIdx] = -1
+            end
+          else
+            local top1Idx, top1Cost = {}, {}
+            local top2Idx, top2Cost = {}, {}
+            for seg = 1, K - 1 do
+              local b1I, b1C, b1R = -1, huge, huge
+              local b2I, b2C, b2R = -1, huge, huge
+              local layer = dpPrev[seg]
+              local layerRid = dpPrevRid[seg]
+              for rIdx, cost in pairs(layer) do
+                local rid = layerRid[rIdx]
+                if cost < b1C or (cost == b1C and rid < b1R) then
+                  b2I, b2C, b2R = b1I, b1C, b1R
+                  b1I, b1C, b1R = rIdx, cost, rid
+                elseif cost < b2C or (cost == b2C and rid < b2R) then
+                  b2I, b2C, b2R = rIdx, cost, rid
+                end
+              end
+              top1Idx[seg] = b1I
+              top1Cost[seg] = b1C
+              top2Idx[seg] = b2I
+              top2Cost[seg] = b2C
+            end
+
+            for seg = 1, K do
+              local curLayer = dpCurr[seg]
+              local curLayerRid = dpCurrRid[seg]
+              local prevLayer = dpPrev[seg]
+              local bsLayer = bSegRow[seg]
+              local biLayer = bIdxRow[seg]
+              local prevSeg = seg - 1
+              local t1I = prevSeg >= 1 and top1Idx[prevSeg] or -1
+              local t1C = prevSeg >= 1 and top1Cost[prevSeg] or huge
+              local t2I = prevSeg >= 1 and top2Idx[prevSeg] or -1
+              local t2C = prevSeg >= 1 and top2Cost[prevSeg] or huge
+
+              for i = 1, #cells do
+                local c = cells[i]
+                local rIdx = c.rIdx
+                local nc = cellNodeCost(c, timeGph, afk)
+                local stayCost = prevLayer[rIdx]
+                if stayCost == nil then stayCost = huge end
+
+                local swCost, swPrevIdx = huge, -1
+                if seg >= 2 then
+                  local oIdx = (rIdx ~= t1I) and t1I or t2I
+                  local oCost = (rIdx ~= t1I) and t1C or t2C
+                  if oIdx >= 0 then
+                    swCost = oCost + swPen
+                    swPrevIdx = oIdx
+                  end
+                end
+
+                if stayCost ~= huge or swCost ~= huge then
+                  if stayCost <= swCost then
+                    curLayer[rIdx] = stayCost + nc
+                    bsLayer[rIdx] = seg
+                    biLayer[rIdx] = rIdx
+                  else
+                    curLayer[rIdx] = swCost + nc
+                    bsLayer[rIdx] = prevSeg
+                    biLayer[rIdx] = swPrevIdx
+                  end
+                  curLayerRid[rIdx] = c.recipeId
+                end
+              end
+            end
+          end
+
+          backSeg[off] = bSegRow
+          backIdx[off] = bIdxRow
+          dpPrev = dpCurr
+          dpPrevRid = dpCurrRid
+        end
+
+        local endSeg, endIdx, endCost, endRid = 1, -1, huge, huge
+        for seg = 1, K do
+          local layer = dpPrev[seg]
+          local layerRid = dpPrevRid[seg]
+          for rIdx, cost in pairs(layer) do
+            local rid = layerRid[rIdx]
+            if cost < endCost or (cost == endCost and (seg < endSeg or (seg == endSeg and rid < endRid))) then
+              endSeg, endIdx, endCost, endRid = seg, rIdx, cost, rid
+            end
+          end
+        end
+
+        local curSeg, curIdx = endSeg, endIdx
+        for off = len, 1, -1 do
+          local s = blk.start + off - 1
+          local cell = matrix.bySkillAndIdx[s][curIdx]
+          chosenBySkill[s] = cell.recipe
+          local sc = cellNodeCost(cell, timeGph, afk)
+          skillCost[s] = sc
+          totalEstimatedCost = totalEstimatedCost + sc
+          local pSeg = backSeg[off][curSeg][curIdx]
+          local pIdx = backIdx[off][curSeg][curIdx]
+          curSeg = pSeg
+          curIdx = pIdx
+        end
+        remainingBudget = math_max(0, remainingBudget - endSeg)
+      end
+    end
+
+    return chosenBySkill, gaps, skillCost, totalEstimatedCost, clampedMaxRecipes
+  end
+
+  local function runPass(eligibleRecipes, allowedPatterns, downstreamDemand, estQtyMap, prevRecipeCrafts, fallbackRecipes)
+    local creditFracByItem = buildCreditFractions(downstreamDemand)
+    local matrix = buildCostMatrix(
+      eligibleRecipes,
+      allowedPatterns,
+      creditFracByItem,
+      estQtyMap,
+      prevRecipeCrafts,
+      fallbackRecipes,
+      effectiveTimeGph
+    )
+    local minPossibleRecipes = computeMinSegments(matrix)
+    local chosenBySkill, gaps, skillCost, totalEstimatedCost, clampedMaxRecipes = solveViterbiOnMatrix(
+      matrix,
+      effectiveTimeGph,
+      afkWeight,
+      maxRecipesOpt
+    )
+
     local nextDemand = {}
     local nextQty = {}
     local nextRecipeCrafts = {}
 
     local function addRawDemand(itemId, qty, atSkill, visited)
-      local _, qSource, craftRec = quoteMaterial(itemId, atSkill, estQtyMap, allowedPatterns, visited)
+      local _, qSource, craftRec = quoteMaterial(itemId, atSkill, estQtyMap, allowedPatterns, effectiveTimeGph, visited)
       if qSource == "crafted" and craftRec and (not visited or not visited[itemId]) then
         nextDemand[itemId] = (nextDemand[itemId] or 0) + qty
         local subCrafts = qty / craftRec[R_OUTQTY]
@@ -885,6 +1387,10 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       skillCost = skillCost,
       recipeCrafts = nextRecipeCrafts,
       totalEstimatedCost = totalEstimatedCost,
+      matrix = matrix,
+      minPossibleRecipes = minPossibleRecipes,
+      clampedMaxRecipes = clampedMaxRecipes,
+      creditFracByItem = creditFracByItem,
     }
   end
 
@@ -923,49 +1429,75 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   end
 
   local fallbackPool = {}
-  for i = 1, #unlimitedVendorPatterns do
-    fallbackPool[#fallbackPool + 1] = unlimitedVendorPatterns[i]
-  end
-  for i = 1, #patternRecipes do
-    fallbackPool[#fallbackPool + 1] = patternRecipes[i]
-  end
+  for i = 1, #unlimitedVendorPatterns do fallbackPool[#fallbackPool + 1] = unlimitedVendorPatterns[i] end
+  for i = 1, #patternRecipes do fallbackPool[#fallbackPool + 1] = patternRecipes[i] end
 
   local admittedPatterns = {}
+  for rId in pairs(pinnedRecipes) do
+    local r = recipeById[rId]
+    if r and r[R_SOURCE] ~= "trainer" then
+      admittedPatterns[rId] = true
+    end
+  end
+
   local finalPass
+  local finalEligiblePool = {}
 
   if trainerOnly then
-    finalPass = solveConverged(trainerRecipes, admittedPatterns, fallbackPool)
+    local seenPool = {}
+    for i = 1, #trainerRecipes do
+      finalEligiblePool[#finalEligiblePool + 1] = trainerRecipes[i]
+      seenPool[trainerRecipes[i][R_ID]] = true
+    end
+    for rId in pairs(admittedPatterns) do
+      local r = recipeById[rId]
+      if r and not seenPool[rId] then
+        finalEligiblePool[#finalEligiblePool + 1] = r
+        seenPool[rId] = true
+      end
+    end
+    finalPass = solveConverged(finalEligiblePool, admittedPatterns, fallbackPool)
     local usedGapPattern = false
     for s = fromSkill, toSkill - 1 do
       local r = finalPass.chosenBySkill[s]
-      if r and r[R_SOURCE] ~= "trainer" then
+      if r and r[R_SOURCE] ~= "trainer" and not pinnedRecipes[r[R_ID]] then
         admittedPatterns[r[R_ID]] = true
         usedGapPattern = true
       end
     end
     if usedGapPattern then
       warnings[#warnings + 1] =
-        "No trainer recipe exists for part of this range — cheapest vendor/AH pattern added automatically."
+        "No trainer recipe exists for part of this range - cheapest vendor/AH pattern added automatically."
     end
   else
-    local baseline = solveConverged(trainerRecipes, {}, fallbackPool)
+    local baseAdmitted = {}
+    for rId in pairs(admittedPatterns) do baseAdmitted[rId] = true end
+    local baseline = solveConverged(trainerRecipes, baseAdmitted, fallbackPool)
     local currentSkillCost = {}
-    for s, c in pairs(baseline.skillCost) do
-      currentSkillCost[s] = c
-    end
+    for s, c in pairs(baseline.skillCost) do currentSkillCost[s] = c end
     local activePool = {}
+    local seenActive = {}
     for i = 1, #trainerRecipes do
       activePool[#activePool + 1] = trainerRecipes[i]
+      seenActive[trainerRecipes[i][R_ID]] = true
+    end
+    for rId in pairs(admittedPatterns) do
+      local r = recipeById[rId]
+      if r and not seenActive[rId] then
+        activePool[#activePool + 1] = r
+        seenActive[rId] = true
+      end
     end
     for s = fromSkill, toSkill - 1 do
       local r = baseline.chosenBySkill[s]
       if r and r[R_SOURCE] ~= "trainer" and not admittedPatterns[r[R_ID]] then
         admittedPatterns[r[R_ID]] = true
-        activePool[#activePool + 1] = r
+        if not seenActive[r[R_ID]] then
+          activePool[#activePool + 1] = r
+          seenActive[r[R_ID]] = true
+        end
       end
     end
-
-    local minAllowedProb = GREEN_MIN_PROB[greenTolerance] or 0.01
 
     local function evaluatePatternSavings(p, recordUpdates)
       local totalSavings = 0
@@ -974,7 +1506,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       local hi = math_min(toSkill, p[R_GREY])
       local estBatchUnits = math_max(1, math_min(20, hi - lo)) * p[R_OUTQTY]
       local resaleVal = getDpResalePerUnit(p, estBatchUnits)
-      local timePenalty = getTimePenaltyPerCraft(p)
+      local timePenalty = getTimePenaltyPerCraft(p, effectiveTimeGph)
 
       for s = lo, hi - 1 do
         if not mandatoryBySkill[s] then
@@ -982,7 +1514,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
             local baseCost = currentSkillCost[s]
             if baseCost ~= nil then
               local exp = Solver.RiskAdjustedCraftsAtSkill(p, s, workingOvertimeRank, rngRisk)
-              local gross = craftGrossCost(p, s, baseline.estPurchaseQty, admittedPatterns)
+              local gross = craftGrossCost(p, s, baseline.estPurchaseQty, admittedPatterns, effectiveTimeGph)
               if gross then
                 local pSkillCost = (gross - resaleVal * p[R_OUTQTY] + timePenalty) * exp
                 if pSkillCost < baseCost then
@@ -1014,7 +1546,10 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     end
 
     table_sort(candidates, function(a, b)
-      return a.netSavings > b.netSavings
+      if a.netSavings ~= b.netSavings then
+        return a.netSavings > b.netSavings
+      end
+      return a.recipe[R_ID] < b.recipe[R_ID]
     end)
 
     local maxChecks = math_min(12, #candidates)
@@ -1025,7 +1560,10 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
         local marginalSavings, updates = evaluatePatternSavings(p, true)
         if marginalSavings > pCost then
           admittedPatterns[p[R_ID]] = true
-          activePool[#activePool + 1] = p
+          if not seenActive[p[R_ID]] then
+            activePool[#activePool + 1] = p
+            seenActive[p[R_ID]] = true
+          end
           for u = 1, #updates do
             currentSkillCost[updates[u][1]] = updates[u][2]
           end
@@ -1033,64 +1571,220 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       end
     end
 
+    finalEligiblePool = activePool
     finalPass = solveConverged(activePool, admittedPatterns, fallbackPool)
   end
 
-  -- Merge consecutive skills with same recipe & accumulate exact geometric variance
-  local merged = {}
-  local rngSkillPoints = 0
-  for s = fromSkill, toSkill - 1 do
-    local r = finalPass.chosenBySkill[s]
-    if r then
-      local isMilestone = mandatoryBySkill[s] ~= nil
-      local p, mean, variance
-      if isMilestone then
-        p, mean, variance = 1, 1, 0
-      else
-        p, mean, variance = Solver.SkillUpStatsAtSkill(r, s, workingOvertimeRank)
-      end
-      if not isMilestone and p < 1.0 then
-        rngSkillPoints = rngSkillPoints + 1
-      end
-
-      local last = merged[#merged]
-      if
-        last
-        and last.recipe[R_ID] == r[R_ID]
-        and last.toSkill == s
-        and not last.isMilestone
-        and not isMilestone
-      then
-        last.toSkill = s + 1
-        last.expectedCrafts = last.expectedCrafts + mean
-        last.varianceSum = last.varianceSum + variance
-      else
-        merged[#merged + 1] = {
-          fromSkill = s,
-          toSkill = s + 1,
-          recipe = r,
-          expectedCrafts = mean,
-          varianceSum = variance,
-          craftSigma = 0,
-          crafts = 0,
-          isMilestone = isMilestone,
-        }
-      end
-    end
+  if finalPass.clampedMaxRecipes ~= nil then
+    warnings[#warnings + 1] = string.format(
+      "Minimum possible recipes for this skill range is %d - segment cap adjusted automatically.",
+      finalPass.clampedMaxRecipes
+    )
   end
 
-  local riskZ = RNG_RISK_Z[rngRisk] or 0
-  local totalVarianceSum = 0
-  for i = 1, #merged do
-    local st = merged[i]
-    st.craftSigma = math_sqrt(st.varianceSum)
-    totalVarianceSum = totalVarianceSum + st.varianceSum
-    if st.isMilestone then
-      st.crafts = 1
-    else
-      st.crafts = math_max(1, math_ceil(st.expectedCrafts + riskZ * st.craftSigma))
+  -- Helper: merge chosenBySkill into contiguous steps
+  local function mergeChosenSteps(chosenBySkill)
+    local merged = {}
+    local rngSkillPoints = 0
+    for s = fromSkill, toSkill - 1 do
+      local r = chosenBySkill[s]
+      if r then
+        local isMilestone = mandatoryBySkill[s] ~= nil
+        local p, mean, variance
+        if isMilestone then
+          p, mean, variance = 1, 1, 0
+        else
+          p, mean, variance = Solver.SkillUpStatsAtSkill(r, s, workingOvertimeRank)
+        end
+        if not isMilestone and p < 1.0 then
+          rngSkillPoints = rngSkillPoints + 1
+        end
+
+        local last = merged[#merged]
+        if
+          last
+          and last.recipe[R_ID] == r[R_ID]
+          and last.toSkill == s
+          and not last.isMilestone
+          and not isMilestone
+        then
+          last.toSkill = s + 1
+          last.expectedCrafts = last.expectedCrafts + mean
+          last.varianceSum = last.varianceSum + variance
+        else
+          merged[#merged + 1] = {
+            fromSkill = s,
+            toSkill = s + 1,
+            recipe = r,
+            expectedCrafts = mean,
+            varianceSum = variance,
+            craftSigma = 0,
+            crafts = 0,
+            isMilestone = isMilestone,
+          }
+        end
+      end
     end
+    local totalVarianceSum = 0
+    for i = 1, #merged do
+      local st = merged[i]
+      st.craftSigma = math_sqrt(st.varianceSum)
+      totalVarianceSum = totalVarianceSum + st.varianceSum
+      if st.isMilestone then
+        st.crafts = 1
+      else
+        st.crafts = math_max(1, math_ceil(st.expectedCrafts + riskZ * st.craftSigma))
+      end
+    end
+    return merged, rngSkillPoints, totalVarianceSum
   end
+
+  -- Lightweight exact accounting helper for routeBounds preset summaries
+  local function computePresetTotals(chosenBySkill, estQtyRef, timeGphForSub)
+    local mSteps = mergeChosenSteps(chosenBySkill)
+    local avail = {}
+    local ahTot = {}
+    local vendTot = {}
+    local boughtPats = {}
+    local prodConsumed = {}
+
+    local function addBuy(itemId, qty, src, isPat)
+      if qty <= 0 then return end
+      local target = (src == "vendor") and vendTot or ahTot
+      local prev = target[itemId]
+      if prev then
+        prev.qty = prev.qty + qty
+      else
+        target[itemId] = { qty = qty, isPattern = isPat }
+      end
+    end
+
+    local function resolveRaw(itemId, qty, atSkill, visited)
+      local qCost, qSource, craftRec = quoteMaterial(itemId, atSkill, estQtyRef, admittedPatterns, timeGphForSub, visited)
+      if not qCost then return end
+      if qSource == "crafted" and craftRec and (not visited or not visited[itemId]) then
+        local subCrafts = math_ceil(qty / craftRec[R_OUTQTY])
+        local nv = copySetWith(visited, itemId)
+        local mats = craftRec[R_MATS]
+        for j = 1, #mats do
+          resolveRaw(mats[j][1], subCrafts * mats[j][2], atSkill, nv)
+        end
+        return
+      end
+      addBuy(itemId, qty, (qSource == "vendor") and "vendor" or "ah", false)
+    end
+
+    for i = 1, #mSteps do
+      local st = mSteps[i]
+      local r = st.recipe
+      local patId = r[R_PATID]
+      if r[R_SOURCE] ~= "trainer" and patId and not boughtPats[patId] then
+        local pCost, pSrc = getPatternAcquisitionCost(r)
+        if pCost then
+          boughtPats[patId] = true
+          addBuy(patId, 1, pSrc, true)
+        end
+      end
+      local mats = r[R_MATS]
+      for mIdx = 1, #mats do
+        local matId, matCount = mats[mIdx][1], mats[mIdx][2]
+        local rem = st.crafts * matCount
+        local pool = avail[matId]
+        if pool then
+          for lIdx = 1, #pool do
+            if rem <= 0 then break end
+            local lot = pool[lIdx]
+            if lot.remaining > 0 then
+              local take = math_min(lot.remaining, rem)
+              lot.remaining = lot.remaining - take
+              rem = rem - take
+              for k = #prodConsumed, 1, -1 do
+                local pc = prodConsumed[k]
+                local resTuple = pc.r[R_RESULT]
+                if resTuple and resTuple[RES_ID] == matId then
+                  local cap = pc.produced - pc.consumed
+                  if cap > 0 then
+                    pc.consumed = pc.consumed + math_min(cap, take)
+                    break
+                  end
+                end
+              end
+            end
+          end
+        end
+        if rem > 0 then
+          resolveRaw(matId, rem, st.fromSkill, nil)
+        end
+      end
+      local produced = st.crafts * r[R_OUTQTY]
+      prodConsumed[#prodConsumed + 1] = { r = r, crafts = st.crafts, isMilestone = st.isMilestone, produced = produced, consumed = 0 }
+      local resTuple = r[R_RESULT]
+      if resTuple and usedAsMaterial[resTuple[RES_ID]] then
+        local outId = resTuple[RES_ID]
+        local list = avail[outId]
+        if not list then list = {}; avail[outId] = list end
+        list[#list + 1] = { remaining = produced }
+      end
+    end
+
+    local grossAh, vendSup, patCost = 0, 0, 0
+    for itemId, e in pairs(ahTot) do
+      local curve = priceLookup(itemId)
+      local up = curve and UnitCostForQuantity(curve, e.qty) or 0
+      local tot = up * e.qty
+      if e.isPattern then patCost = patCost + tot else grossAh = grossAh + tot end
+    end
+    for itemId, e in pairs(vendTot) do
+      local item = Items[itemId]
+      local up = getVendorPrice(item, vendorDiscountPct) or 0
+      if e.isPattern and up == 0 then
+        for idx = 1, #profRecipes do
+          local rec = profRecipes[idx]
+          if rec[R_PATID] == itemId then
+            local mult = math_max(0.7, 1 - math_max(0, vendorDiscountPct) / 100)
+            up = math_max(1, round((rec[R_PATVPRICE] or 0) * mult))
+            break
+          end
+        end
+      end
+      local tot = up * e.qty
+      if e.isPattern then patCost = patCost + tot else vendSup = vendSup + tot end
+    end
+
+    local recovery = 0
+    local craftTimeMs = 0
+    for i = 1, #prodConsumed do
+      local pc = prodConsumed[i]
+      local castMs = (pc.r[R_CASTMS] and pc.r[R_CASTMS] > 0) and pc.r[R_CASTMS] or 3000
+      craftTimeMs = craftTimeMs + round(pc.crafts * castMs)
+      if not pc.isMilestone then
+        local surplus = math_max(0, pc.produced - pc.consumed)
+        if surplus > 0 then
+          local resTuple = pc.r[R_RESULT]
+          local resId = resTuple and resTuple[RES_ID] or nil
+          local dispOverride = resId and itemDispositions[resId] or nil
+          local forceDe = (dispOverride == "de")
+          local baseVal = getResaleUnitValue(pc.r)
+          local stepRec = (dispOverride == "keep") and 0 or (surplus * baseVal)
+          if (includeDisenchant or forceDe) and dispOverride ~= "keep" and dispOverride ~= "vendor" and dispOverride ~= "ah" then
+            local deEval = getDeEval(pc.r, forceDe)
+            if deEval then
+              local vendorPerItem = (resTuple and resTuple[RES_SELL]) and math_max(0, resTuple[RES_SELL]) or 0
+              local deInfo = resolveStepDisenchantInfo(deEval, vendorPerItem, surplus, deRisk)
+              if deInfo and (forceDe or (deInfo.usedDe and deInfo.riskAdjustedTotal > stepRec)) then
+                stepRec = deInfo.riskAdjustedTotal
+              end
+            end
+          end
+          recovery = recovery + stepRec
+        end
+      end
+    end
+
+    return grossAh + vendSup + patCost - recovery, craftTimeMs, #mSteps
+  end
+
+  local merged, rngSkillPoints, totalVarianceSum = mergeChosenSteps(finalPass.chosenBySkill)
 
   -- Final exact accounting & shopping list reconciliation
   local producedByStepIdx = {}
@@ -1114,7 +1808,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   local estQtyFinal = finalPass.estPurchaseQty
 
   local function resolveRawPurchase(itemId, name, qty, atSkill, visited)
-    local qCost, qSource, craftRec = quoteMaterial(itemId, atSkill, estQtyFinal, admittedPatterns, visited)
+    local qCost, qSource, craftRec = quoteMaterial(itemId, atSkill, estQtyFinal, admittedPatterns, effectiveTimeGph, visited)
     if not qCost then
       return 0, "ah", 0
     end
@@ -1178,9 +1872,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       if pool and #pool > 0 then
         for lIdx = 1, #pool do
           local lot = pool[lIdx]
-          if remainingNeed <= 0 then
-            break
-          end
+          if remainingNeed <= 0 then break end
           if lot.remaining > 0 then
             local take = math_min(lot.remaining, remainingNeed)
             local transfer = (take == lot.remaining) and lot.remainingCost
@@ -1250,7 +1942,6 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     end
   end
 
-  -- Build final shopping lists using exact final quantities on marginal curves
   local ahShoppingList = {}
   local vendorShoppingList = {}
   local grossAhCost = 0
@@ -1327,19 +2018,14 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   end
 
   table_sort(ahShoppingList, function(a, b)
-    if a.totalCost ~= b.totalCost then
-      return a.totalCost > b.totalCost
-    end
+    if a.totalCost ~= b.totalCost then return a.totalCost > b.totalCost end
     return a.itemId < b.itemId
   end)
   table_sort(vendorShoppingList, function(a, b)
-    if a.totalCost ~= b.totalCost then
-      return a.totalCost > b.totalCost
-    end
+    if a.totalCost ~= b.totalCost then return a.totalCost > b.totalCost end
     return a.itemId < b.itemId
   end)
 
-  -- Build final RouteSteps with trainer milestones, notes & reconciled net costs
   local profMeta = ns.PROFESSION_MAP and ns.PROFESSION_MAP[profession]
   local trainerFaction = (faction == "horde") and "horde" or "alliance"
   local trainers = profMeta and profMeta.trainers and profMeta.trainers[trainerFaction]
@@ -1354,12 +2040,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   local artisanTriggerSkill = isQuestArtisan and 225 or 200
   local needsJourneyman = (toSkill > 75) or (maxStepMinSkill >= 50)
   local needsExpert = (toSkill > 150) or (maxStepMinSkill >= 125)
-  local needsArtisan
-  if isQuestArtisan then
-    needsArtisan = (toSkill > 225)
-  else
-    needsArtisan = (toSkill > 225) or (maxStepMinSkill >= 200)
-  end
+  local needsArtisan = isQuestArtisan and (toSkill > 225) or ((toSkill > 225) or (maxStepMinSkill >= 200))
 
   local steps = {}
   local totalVendorSellBack = 0
@@ -1368,7 +2049,6 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   local totalCrafts = 0
   local totalCraftTimeMs = 0
 
-  -- Trigger trainer milestones at unlock/recipe-gate skills (1, 50, 125, 200; 225 for Cooking/First Aid quests)
   local annotatedApprentice = fromSkill > 1
   local annotatedJourneyman = fromSkill > 75
   local annotatedExpert = fromSkill > 150
@@ -1461,9 +2141,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
         if extra > 0 then
           notes[#notes + 1] = string.format(
             "Craft all %dx up front (%dx for skill + %dx for later steps - 0g waste)",
-            totalToCraft,
-            totalProduced,
-            extra
+            totalToCraft, totalProduced, extra
           )
         else
           notes[#notes + 1] = string.format("All %dx reused in later steps (0g waste)", totalProduced)
@@ -1477,8 +2155,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
         if deRisk == "safe" then
           notes[#notes + 1] = string.format(
             "Disenchant (%s iLvl %d): %s -1s floor (EV %s) vs %s vend",
-            deInfo.category,
-            deInfo.itemLevel,
+            deInfo.category, deInfo.itemLevel,
             ns.Pricing.FormatCopperPlain(deInfo.riskAdjustedTotal),
             ns.Pricing.FormatCopperPlain(deInfo.expectedTotal),
             ns.Pricing.FormatCopperPlain(deInfo.vendorTotal)
@@ -1486,8 +2163,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
         else
           notes[#notes + 1] = string.format(
             "Disenchant (%s iLvl %d): ~%s/ea (%s) vs %s vend",
-            deInfo.category,
-            deInfo.itemLevel,
+            deInfo.category, deInfo.itemLevel,
             ns.Pricing.FormatCopperPlain(deInfo.evPerItem),
             ns.Pricing.FormatCopperPlain(deInfo.expectedTotal),
             ns.Pricing.FormatCopperPlain(deInfo.vendorTotal)
@@ -1524,8 +2200,6 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       resaleSource = activeResaleKind
     end
 
-    -- Safe Merchant auto-sell eligibility: never auto-sell milestones, intermediates, kept/DE/AH items,
-    -- or crafted Bags unless explicitly overridden to "vendor".
     local canAutoVendor = (not st.isMilestone)
       and (resId ~= nil)
       and (surplusUnits > 0)
@@ -1575,6 +2249,314 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   local netCost = grossAhCost + vendorSuppliesCost + totalPatternCost - totalVendorSellBack - totalAhResale - totalDeRecovery
   local outOfPocketNet = netCost - (useBags and bagSavings or 0)
 
+  -- === Real Pareto routeBounds (4 corner/anchor presets over cached matrix M) ===
+  local minRecipesBound = finalPass.minPossibleRecipes
+  local presetDefs = {
+    { id = "afk", goldSpeed = 0, afkWeight = 100, maxRecipes = (minRecipesBound > 0) and minRecipesBound or nil },
+    { id = "balanced", goldSpeed = 50, afkWeight = 35, maxRecipes = nil },
+    { id = "cheapest", goldSpeed = 0, afkWeight = 0, maxRecipes = nil },
+    { id = "fastest", goldSpeed = 100, afkWeight = 0, maxRecipes = nil },
+  }
+
+  local presetSummaries = {}
+  local minCostBound, maxCostBound = huge, -huge
+  local minTimeBound, maxTimeBound = huge, -huge
+  local maxRecipesBound = minRecipesBound
+
+  for pIdx = 1, #presetDefs do
+    local pd = presetDefs[pIdx]
+    local pGph = goldSpeedToGph(pd.goldSpeed)
+    local pChosen = solveViterbiOnMatrix(finalPass.matrix, pGph, pd.afkWeight, pd.maxRecipes)
+    local pNet, pTime, pCnt = computePresetTotals(pChosen, estQtyFinal, pGph)
+    presetSummaries[pd.id] = {
+      id = pd.id,
+      netCost = pNet,
+      craftTimeMs = pTime,
+      recipeCount = pCnt,
+      maxRecipes = pd.maxRecipes,
+      goldSpeed = pd.goldSpeed,
+      afkWeight = pd.afkWeight,
+    }
+    if pNet < minCostBound then minCostBound = pNet end
+    if pNet > maxCostBound then maxCostBound = pNet end
+    if pTime < minTimeBound then minTimeBound = pTime end
+    if pTime > maxTimeBound then maxTimeBound = pTime end
+    if pCnt > maxRecipesBound then maxRecipesBound = pCnt end
+  end
+
+  if minCostBound == huge then
+    minCostBound = netCost
+    maxCostBound = netCost
+    minTimeBound = totalCraftTimeMs
+    maxTimeBound = totalCraftTimeMs
+  end
+
+  local routeBounds = {
+    minCost = minCostBound,
+    maxCost = maxCostBound,
+    minTimeMs = minTimeBound,
+    maxTimeMs = maxTimeBound,
+    minRecipes = minRecipesBound,
+    maxRecipes = maxRecipesBound,
+    presets = presetSummaries,
+  }
+
+  -- === Subtle Per-Step Alternatives via O(1) Prefix Sums + 3D Pareto Skyline (<1ms) ===
+  local prefixByRecipeId = {}
+  local allPrefixEntries = {}
+  local altGrossMemo = {}
+  local altReplMemo = {}
+  local NIL_SENT = false
+  local recipeUsesCount = {}
+  for i = 1, #steps do
+    local rid = steps[i].recipeId
+    recipeUsesCount[rid] = (recipeUsesCount[rid] or 0) + 1
+  end
+
+  local function getAltGross(r, skill)
+    local key = r[R_ID] * 8 + skillBucket(skill)
+    local hit = altGrossMemo[key]
+    if hit ~= nil then return hit == NIL_SENT and nil or hit end
+    local v = craftGrossCost(r, skill, estQtyFinal, admittedPatterns, effectiveTimeGph)
+    altGrossMemo[key] = (v == nil) and NIL_SENT or v
+    return v
+  end
+
+  local function getAltRepl(itemId, skill)
+    local key = itemId * 8 + skillBucket(skill)
+    local hit = altReplMemo[key]
+    if hit ~= nil then return hit == NIL_SENT and nil or hit end
+    local v = quoteMaterial(itemId, skill, estQtyFinal, admittedPatterns, effectiveTimeGph, nil)
+    altReplMemo[key] = (v == nil) and NIL_SENT or v
+    return v
+  end
+
+  for rIdx = 1, #finalEligiblePool do
+    local r = finalEligiblePool[rIdx]
+    local rid = r[R_ID]
+    if not rodMilestoneIds[rid] and not prefixByRecipeId[rid] then
+      local lo = math_max(fromSkill, r[R_MIN])
+      local hi = math_min(toSkill, r[R_GREY])
+      if hi > lo then
+        local len = hi - lo
+        local validCount = { [0] = 0 }
+        local pMean = { [0] = 0 }
+        local pVar = { [0] = 0 }
+        local pExp = { [0] = 0 }
+        local pGrossExp = { [0] = 0 }
+        local pCreditExp = { [0] = 0 }
+
+        local estBatchUnits = math_max(1, math_min(20, len)) * r[R_OUTQTY]
+        local resaleVal = getDpResalePerUnit(r, estBatchUnits)
+        local patCost = 0
+        if r[R_SOURCE] ~= "trainer" then
+          patCost = getPatternAcquisitionCost(r) or 0
+        end
+
+        for k = 0, len - 1 do
+          local s = lo + k
+          local p = Solver.SkillUpProbability(r, s, workingOvertimeRank)
+          local gross = (p > 0) and getAltGross(r, s) or nil
+          if p > 0 and gross ~= nil then
+            local mean = 1 / p
+            local variance = (p >= 1.0) and 0 or ((1 - p) / (p * p))
+            local exp = (riskZ <= 0 or variance <= 0) and mean or (mean + riskZ * 0.28 * math_sqrt(variance))
+            local res = r[R_RESULT]
+            local outId = res and res[RES_ID] or nil
+            local cFrac = 0
+            if outId and usedAsMaterial[outId] then
+              local map = finalPass.creditFracByItem[outId]
+              if map and map[s] then cFrac = map[s] end
+            end
+            local credTot = resaleVal * r[R_OUTQTY] * exp
+            if cFrac > 0 and outId then
+              local produced = exp * r[R_OUTQTY]
+              local credU = produced * cFrac
+              local surpU = math_max(0, produced - credU)
+              local replCost = getAltRepl(outId, math_max(s, r[R_MIN]))
+              local unitCredit = math_max(resaleVal, replCost or round(gross / r[R_OUTQTY]))
+              credTot = credU * unitCredit + surpU * resaleVal
+            end
+            validCount[k + 1] = validCount[k] + 1
+            pMean[k + 1] = pMean[k] + mean
+            pVar[k + 1] = pVar[k] + variance
+            pExp[k + 1] = pExp[k] + exp
+            pGrossExp[k + 1] = pGrossExp[k] + gross * exp
+            pCreditExp[k + 1] = pCreditExp[k] + credTot
+          else
+            validCount[k + 1] = validCount[k]
+            pMean[k + 1] = pMean[k]
+            pVar[k + 1] = pVar[k]
+            pExp[k + 1] = pExp[k]
+            pGrossExp[k + 1] = pGrossExp[k]
+            pCreditExp[k + 1] = pCreditExp[k]
+          end
+        end
+
+        local pe = {
+          recipe = r,
+          recipeId = rid,
+          recipeName = r[R_NAME],
+          lo = lo,
+          hi = hi,
+          castMs = (r[R_CASTMS] and r[R_CASTMS] > 0) and r[R_CASTMS] or 3000,
+          hasResult = (r[R_RESULT] ~= nil),
+          isNonStack = isNonStackable(r),
+          isPattern = (r[R_SOURCE] ~= "trainer"),
+          patternCost = patCost,
+          validCount = validCount,
+          pMean = pMean,
+          pVar = pVar,
+          pExp = pExp,
+          pGrossExp = pGrossExp,
+          pCreditExp = pCreditExp,
+        }
+        prefixByRecipeId[rid] = pe
+        allPrefixEntries[#allPrefixEntries + 1] = pe
+      end
+    end
+  end
+
+  local function evalSpan(pe, s1, s2, includePatCost)
+    if s1 < pe.lo or s2 > pe.hi or s2 <= s1 then return nil end
+    local a = s1 - pe.lo
+    local b = s2 - pe.lo
+    if (pe.validCount[b] - pe.validCount[a]) ~= (s2 - s1) then return nil end
+    local sumMean = pe.pMean[b] - pe.pMean[a]
+    local sumVar = pe.pVar[b] - pe.pVar[a]
+    local sumExp = pe.pExp[b] - pe.pExp[a]
+    if sumExp <= 0 then return nil end
+    local crafts = math_max(1, math_ceil(sumMean + riskZ * math_sqrt(sumVar)))
+    local craftTimeMs = round(crafts * pe.castMs)
+    local scale = crafts / sumExp
+    local estNet = round(((pe.pGrossExp[b] - pe.pCreditExp[b]) - (pe.pGrossExp[a] - pe.pCreditExp[a])) * scale)
+      + (includePatCost and pe.patternCost or 0)
+    return crafts, craftTimeMs, estNet
+  end
+
+  for i = 1, #steps do
+    local st = steps[i]
+    if not st.isMilestone and st.toSkill > st.fromSkill then
+      local curPe = prefixByRecipeId[st.recipeId]
+      local curCrafts, _, curEst = nil, nil, nil
+      if curPe then
+        curCrafts, _, curEst = evalSpan(curPe, st.fromSkill, st.toSkill, false)
+      end
+      if curPe and curCrafts then
+        local rawCands = {}
+        local seenKey = {}
+
+        local function pushCandidates(spanFrom, spanTo, baseNet, baseEst, baseTimeMs, deltaRecipes, excludeRid, mergesPrev, mergesNext, curNonStack, curNoRes)
+          local costTol = math_max(10, round(math_abs(baseNet) * 0.02))
+          for pIdx = 1, #allPrefixEntries do
+            local pe = allPrefixEntries[pIdx]
+            if (excludeRid == nil or pe.recipeId ~= excludeRid) and pe.lo <= spanFrom and pe.hi >= spanTo then
+              local k = pe.recipeId .. ":" .. spanFrom .. ":" .. spanTo
+              if not seenKey[k] then
+                local alreadyUsed = (recipeUsesCount[pe.recipeId] or 0) > 0
+                local evCrafts, evTime, evEst = evalSpan(pe, spanFrom, spanTo, pe.isPattern and not alreadyUsed)
+                if evCrafts then
+                  local deltaCost = evEst - baseEst
+                  local deltaTimeMs = evTime - baseTimeMs
+                  local isCheaper = (deltaCost <= -costTol)
+                  local isFaster = (deltaTimeMs <= -5000)
+                  local isMoreAfk = (deltaRecipes < 0) or (curNonStack and not pe.isNonStack) or (curNoRes and pe.hasResult)
+                  if isCheaper or isFaster or isMoreAfk then
+                    local badges = {}
+                    if isCheaper then badges[#badges + 1] = "cheaper" end
+                    if isFaster then badges[#badges + 1] = "faster" end
+                    if isMoreAfk then badges[#badges + 1] = "more_afk" end
+                    seenKey[k] = true
+                    rawCands[#rawCands + 1] = {
+                      recipeId = pe.recipeId,
+                      recipeName = pe.recipeName,
+                      fromSkill = spanFrom,
+                      toSkill = spanTo,
+                      crafts = evCrafts,
+                      craftTimeMs = evTime,
+                      netCost = baseNet + deltaCost,
+                      deltaCost = deltaCost,
+                      deltaTimeMs = deltaTimeMs,
+                      deltaRecipes = deltaRecipes,
+                      badges = badges,
+                      mergesWithPrev = mergesPrev or nil,
+                      mergesWithNext = mergesNext or nil,
+                      isPattern = pe.isPattern or nil,
+                      patternCost = pe.isPattern and pe.patternCost or nil,
+                    }
+                  end
+                end
+              end
+            end
+          end
+        end
+
+        pushCandidates(st.fromSkill, st.toSkill, st.netCost, curEst, st.craftTimeMs, 0, st.recipeId, false, false, curPe.isNonStack, not curPe.hasResult)
+
+        if i > 1 and not steps[i - 1].isMilestone and steps[i - 1].toSkill == st.fromSkill then
+          local prev = steps[i - 1]
+          local prevPe = prefixByRecipeId[prev.recipeId]
+          if prevPe then
+            local pCrafts, _, pEst = evalSpan(prevPe, prev.fromSkill, prev.toSkill, false)
+            if pCrafts then
+              pushCandidates(prev.fromSkill, st.toSkill, prev.netCost + st.netCost, pEst + curEst, prev.craftTimeMs + st.craftTimeMs, -1, nil, true, false, prevPe.isNonStack or curPe.isNonStack, (not prevPe.hasResult) or (not curPe.hasResult))
+            end
+          end
+        end
+
+        if i < #steps and not steps[i + 1].isMilestone and steps[i + 1].fromSkill == st.toSkill then
+          local nxt = steps[i + 1]
+          local nxtPe = prefixByRecipeId[nxt.recipeId]
+          if nxtPe then
+            local nCrafts, _, nEst = evalSpan(nxtPe, nxt.fromSkill, nxt.toSkill, false)
+            if nCrafts then
+              pushCandidates(st.fromSkill, nxt.toSkill, st.netCost + nxt.netCost, curEst + nEst, st.craftTimeMs + nxt.craftTimeMs, -1, nil, false, true, curPe.isNonStack or nxtPe.isNonStack, (not curPe.hasResult) or (not nxtPe.hasResult))
+            end
+          end
+        end
+
+        if #rawCands > 0 then
+          local skyline = {}
+          for aIdx = 1, #rawCands do
+            local a = rawCands[aIdx]
+            local dominated = false
+            for bIdx = 1, #rawCands do
+              if aIdx ~= bIdx then
+                local b = rawCands[bIdx]
+                if
+                  b.netCost <= a.netCost
+                  and b.craftTimeMs <= a.craftTimeMs
+                  and b.deltaRecipes <= a.deltaRecipes
+                  and (b.netCost < a.netCost or b.craftTimeMs < a.craftTimeMs or b.deltaRecipes < a.deltaRecipes)
+                then
+                  dominated = true
+                  break
+                end
+              end
+            end
+            if not dominated then
+              skyline[#skyline + 1] = a
+            end
+          end
+          table_sort(skyline, function(a, b)
+            if a.deltaRecipes ~= b.deltaRecipes then return a.deltaRecipes < b.deltaRecipes end
+            if a.netCost ~= b.netCost then return a.netCost < b.netCost end
+            if a.craftTimeMs ~= b.craftTimeMs then return a.craftTimeMs < b.craftTimeMs end
+            if a.recipeId ~= b.recipeId then return a.recipeId < b.recipeId end
+            if a.fromSkill ~= b.fromSkill then return a.fromSkill < b.fromSkill end
+            return a.toSkill < b.toSkill
+          end)
+          if #skyline > 0 then
+            local capped = {}
+            local lim = math_min(#skyline, MAX_ALTERNATIVES_PER_STEP)
+            for cIdx = 1, lim do capped[cIdx] = skyline[cIdx] end
+            st.alternatives = capped
+          end
+        end
+      end
+    end
+  end
+
   if priceSourceKind == "blizzard" or priceSourceKind == "scan" then
     local thinParts = {}
     for i = 1, #ahShoppingList do
@@ -1584,7 +2566,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       end
     end
     if #thinParts > 0 then
-      warnings[#warnings + 1] = "Thin AH supply for " .. table_concat(thinParts, ", ") .. " — slippage priced in."
+      warnings[#warnings + 1] = "Thin AH supply for " .. table_concat(thinParts, ", ") .. " - slippage priced in."
     end
   end
 
@@ -1603,6 +2585,10 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       timeValueGoldPerHour = timeValueGoldPerHour,
       includeDisenchant = includeDisenchant,
       deRisk = deRisk,
+      maxRecipes = maxRecipesOpt,
+      goldSpeed = goldSpeed,
+      afkWeight = (afkWeight > 0) and afkWeight or nil,
+      pinnedSegments = (#normalizedPins > 0) and normalizedPins or nil,
       useBags = useBags,
     },
     steps = steps,
@@ -1625,6 +2611,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     },
     gaps = finalPass.gaps,
     warnings = warnings,
+    routeBounds = routeBounds,
   }
 end
 

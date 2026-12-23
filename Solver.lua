@@ -1062,12 +1062,13 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     return c.goldObj + timeCost + friction
   end
 
-  local function solveViterbiOnMatrix(matrix, timeGph, afk, maxRecipesCap)
+  local function solveViterbiOnMatrix(matrix, timeGph, afk, maxRecipesCap, extraCaps)
     local swPen = switchPenaltyForAfk(afk)
     local chosenBySkill = {}
     local skillCost = {}
     local gaps = {}
     local totalEstimatedCost = 0
+    local byCap = nil
 
     local blocks = {}
     local gapStart = nil
@@ -1330,11 +1331,42 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
           curSeg = pSeg
           curIdx = pIdx
         end
+
+        if extraCaps and #extraCaps > 0 and #blocks == 1 then
+          byCap = {}
+          for ecIdx = 1, #extraCaps do
+            local capRaw = extraCaps[ecIdx]
+            local capK = math_max(blkMin, math_min(K, capRaw))
+            local cEndSeg, cEndIdx, cEndCost, cEndRid = 1, -1, huge, huge
+            for seg = 1, capK do
+              local layer = dpPrev[seg]
+              local layerRid = dpPrevRid[seg]
+              for rIdx, cost in pairs(layer) do
+                local rid = layerRid[rIdx]
+                if cost < cEndCost or (cost == cEndCost and (seg < cEndSeg or (seg == cEndSeg and rid < cEndRid))) then
+                  cEndSeg, cEndIdx, cEndCost, cEndRid = seg, rIdx, cost, rid
+                end
+              end
+            end
+            local capChosen = {}
+            local cs, ci = cEndSeg, cEndIdx
+            for off = len, 1, -1 do
+              local s = blk.start + off - 1
+              local cell = matrix.bySkillAndIdx[s][ci]
+              capChosen[s] = cell.recipe
+              local pSeg = backSeg[off][cs][ci]
+              local pIdx = backIdx[off][cs][ci]
+              cs = pSeg
+              ci = pIdx
+            end
+            byCap[capRaw] = capChosen
+          end
+        end
         remainingBudget = math_max(0, remainingBudget - endSeg)
       end
     end
 
-    return chosenBySkill, gaps, skillCost, totalEstimatedCost, clampedMaxRecipes
+    return chosenBySkill, gaps, skillCost, totalEstimatedCost, clampedMaxRecipes, byCap
   end
 
   local function runPass(eligibleRecipes, allowedPatterns, downstreamDemand, estQtyMap, prevRecipeCrafts, fallbackRecipes)
@@ -2327,6 +2359,296 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     maxTimeBound = totalCraftTimeMs
   end
 
+  -- === Guarded 1..4 Gold-Sorted Style Options (exact mirror of optimizer.ts) ===
+  local styleOptions = {}
+  do
+    local cheapestPreset = presetSummaries.cheapest
+    local styleCandidates = {
+      {
+        netCost = cheapestPreset.netCost,
+        craftTimeMs = cheapestPreset.craftTimeMs,
+        recipeCount = cheapestPreset.recipeCount,
+        totalCrafts = cheapestPreset.totalCrafts,
+        maxRecipes = nil,
+        goldSpeed = 0,
+        afkWeight = 0,
+      },
+      {
+        netCost = presetSummaries.balanced.netCost,
+        craftTimeMs = presetSummaries.balanced.craftTimeMs,
+        recipeCount = presetSummaries.balanced.recipeCount,
+        totalCrafts = presetSummaries.balanced.totalCrafts,
+        maxRecipes = nil,
+        goldSpeed = 50,
+        afkWeight = 35,
+      },
+      {
+        netCost = presetSummaries.fastest.netCost,
+        craftTimeMs = presetSummaries.fastest.craftTimeMs,
+        recipeCount = presetSummaries.fastest.recipeCount,
+        totalCrafts = presetSummaries.fastest.totalCrafts,
+        maxRecipes = nil,
+        goldSpeed = 100,
+        afkWeight = 0,
+      },
+      {
+        netCost = presetSummaries.afk.netCost,
+        craftTimeMs = presetSummaries.afk.craftTimeMs,
+        recipeCount = presetSummaries.afk.recipeCount,
+        totalCrafts = presetSummaries.afk.totalCrafts,
+        maxRecipes = presetSummaries.afk.maxRecipes,
+        goldSpeed = 0,
+        afkWeight = 100,
+      },
+    }
+
+    local extraProbes = {
+      { goldSpeed = 0, afkWeight = 35, maxRecipes = nil },
+      { goldSpeed = 0, afkWeight = 100, maxRecipes = nil },
+      { goldSpeed = 20, afkWeight = 0, maxRecipes = nil },
+      { goldSpeed = 100, afkWeight = 65, maxRecipes = nil },
+    }
+
+    for i = 1, #extraProbes do
+      local ep = extraProbes[i]
+      local pGph = goldSpeedToGph(ep.goldSpeed)
+      local pChosen = solveViterbiOnMatrix(finalPass.matrix, pGph, ep.afkWeight, ep.maxRecipes)
+      local pNet, pTime, pCnt, pCrafts = computePresetTotals(pChosen, estQtyFinal, pGph)
+      styleCandidates[#styleCandidates + 1] = {
+        netCost = pNet,
+        craftTimeMs = pTime,
+        recipeCount = pCnt,
+        totalCrafts = pCrafts,
+        maxRecipes = ep.maxRecipes,
+        goldSpeed = ep.goldSpeed,
+        afkWeight = ep.afkWeight,
+      }
+    end
+
+    local cheapRecCnt = cheapestPreset.recipeCount
+    if minRecipesBound > 0 and cheapRecCnt > minRecipesBound + 1 then
+      local rawMrs = {
+        minRecipesBound + 1,
+        minRecipesBound + 2,
+        minRecipesBound + 3,
+        math_floor((minRecipesBound + cheapRecCnt) / 2),
+        round(cheapRecCnt * 0.72),
+      }
+      local seenMr = {}
+      local boundedMrs = {}
+      for i = 1, #rawMrs do
+        local mr = rawMrs[i]
+        if mr > minRecipesBound and mr < cheapRecCnt and not seenMr[mr] then
+          seenMr[mr] = true
+          boundedMrs[#boundedMrs + 1] = mr
+        end
+      end
+      table_sort(boundedMrs)
+      if #boundedMrs > 0 then
+        local maxMr = boundedMrs[#boundedMrs]
+        local _, _, _, _, _, byCapMap = solveViterbiOnMatrix(finalPass.matrix, 0, 20, maxMr, boundedMrs)
+        for i = 1, #boundedMrs do
+          local mr = boundedMrs[i]
+          local chosenMap = (byCapMap and byCapMap[mr]) or solveViterbiOnMatrix(finalPass.matrix, 0, 20, mr)
+          local pNet, pTime, pCnt, pCrafts = computePresetTotals(chosenMap, estQtyFinal, 0)
+          styleCandidates[#styleCandidates + 1] = {
+            netCost = pNet,
+            craftTimeMs = pTime,
+            recipeCount = pCnt,
+            totalCrafts = pCrafts,
+            maxRecipes = mr,
+            goldSpeed = 0,
+            afkWeight = 20,
+          }
+        end
+      end
+    end
+
+    local dedupCands = {}
+    for i = 1, #styleCandidates do
+      local c = styleCandidates[i]
+      local dup = false
+      for j = 1, #dedupCands do
+        local x = dedupCands[j]
+        if x.netCost == c.netCost and x.craftTimeMs == c.craftTimeMs and x.recipeCount == c.recipeCount then
+          dup = true
+          break
+        end
+      end
+      if not dup then
+        dedupCands[#dedupCands + 1] = c
+      end
+    end
+
+    local anchorCand = dedupCands[1]
+    local paretoCands = {}
+    for i = 1, #dedupCands do
+      local a = dedupCands[i]
+      if a == anchorCand then
+        paretoCands[#paretoCands + 1] = a
+      elseif a.netCost >= anchorCand.netCost then
+        local dominated = false
+        for j = 1, #dedupCands do
+          local b = dedupCands[j]
+          if
+            b ~= a
+            and b.netCost <= a.netCost
+            and b.craftTimeMs <= a.craftTimeMs
+            and b.recipeCount <= a.recipeCount
+            and (b.netCost < a.netCost or b.craftTimeMs < a.craftTimeMs or b.recipeCount < a.recipeCount)
+          then
+            dominated = true
+            break
+          end
+        end
+        if not dominated then
+          paretoCands[#paretoCands + 1] = a
+        end
+      end
+    end
+
+    local maxSafeCost = (anchorCand.netCost > 0)
+      and math_max(round(anchorCand.netCost * 1.45), anchorCand.netCost + 100000)
+      or 100000
+    local maxSafeTime = anchorCand.craftTimeMs + math_max(round(anchorCand.craftTimeMs * 0.2), 600000)
+
+    local safeCands = {}
+    for i = 1, #paretoCands do
+      local c = paretoCands[i]
+      if c == anchorCand or (c.netCost <= maxSafeCost and c.craftTimeMs <= maxSafeTime) then
+        safeCands[#safeCands + 1] = c
+      end
+    end
+
+    local minTimeSave = math_max(round(anchorCand.craftTimeMs * 0.08), 180000)
+    local nearFastTol = math_max(round(anchorCand.craftTimeMs * 0.03), 120000)
+    local cheapRecCap = (anchorCand.netCost > 0)
+      and math_max(round(anchorCand.netCost * 1.12), anchorCand.netCost + 30000)
+      or 30000
+    local minAfkCostGap = (anchorCand.netCost > 0)
+      and math_max(round(anchorCand.netCost * 0.03), 15000)
+      or 15000
+
+    local fasterPool = {}
+    local absMinTime = huge
+    for i = 1, #safeCands do
+      local c = safeCands[i]
+      if c ~= anchorCand and (anchorCand.craftTimeMs - c.craftTimeMs) >= minTimeSave then
+        fasterPool[#fasterPool + 1] = c
+        if c.craftTimeMs < absMinTime then
+          absMinTime = c.craftTimeMs
+        end
+      end
+    end
+    local fastestCand = nil
+    if #fasterPool > 0 then
+      local nearFastest = {}
+      for i = 1, #fasterPool do
+        local c = fasterPool[i]
+        if (c.craftTimeMs - absMinTime) <= nearFastTol then
+          nearFastest[#nearFastest + 1] = c
+        end
+      end
+      table_sort(nearFastest, function(a, b)
+        if a.netCost ~= b.netCost then return a.netCost < b.netCost end
+        if a.recipeCount ~= b.recipeCount then return a.recipeCount < b.recipeCount end
+        if a.craftTimeMs ~= b.craftTimeMs then return a.craftTimeMs < b.craftTimeMs end
+        return a.totalCrafts < b.totalCrafts
+      end)
+      fastestCand = nearFastest[1]
+    end
+
+    local afkPool = {}
+    for i = 1, #safeCands do
+      local c = safeCands[i]
+      if c ~= anchorCand and c.recipeCount <= anchorCand.recipeCount - 2 then
+        afkPool[#afkPool + 1] = c
+      end
+    end
+    local afkCand = nil
+    if #afkPool > 0 then
+      table_sort(afkPool, function(a, b)
+        if a.recipeCount ~= b.recipeCount then return a.recipeCount < b.recipeCount end
+        if a.netCost ~= b.netCost then return a.netCost < b.netCost end
+        if a.craftTimeMs ~= b.craftTimeMs then return a.craftTimeMs < b.craftTimeMs end
+        return a.totalCrafts < b.totalCrafts
+      end)
+      afkCand = afkPool[1]
+    end
+
+    local fewerCand = nil
+    if afkCand then
+      local fewerPool = {}
+      for i = 1, #safeCands do
+        local c = safeCands[i]
+        if
+          c ~= anchorCand
+          and c ~= afkCand
+          and c ~= fastestCand
+          and c.netCost <= cheapRecCap
+          and c.recipeCount <= anchorCand.recipeCount - 2
+          and c.craftTimeMs <= anchorCand.craftTimeMs + 300000
+          and c.recipeCount >= afkCand.recipeCount + 2
+          and (afkCand.netCost - c.netCost) >= minAfkCostGap
+        then
+          fewerPool[#fewerPool + 1] = c
+        end
+      end
+      if #fewerPool > 0 then
+        table_sort(fewerPool, function(a, b)
+          if a.recipeCount ~= b.recipeCount then return a.recipeCount < b.recipeCount end
+          if a.netCost ~= b.netCost then return a.netCost < b.netCost end
+          if a.craftTimeMs ~= b.craftTimeMs then return a.craftTimeMs < b.craftTimeMs end
+          return a.totalCrafts < b.totalCrafts
+        end)
+        fewerCand = fewerPool[1]
+      end
+    end
+
+    local function toStyleOption(id, label, c)
+      return {
+        id = id,
+        label = label,
+        netCost = c.netCost,
+        craftTimeMs = c.craftTimeMs,
+        recipeCount = c.recipeCount,
+        totalCrafts = c.totalCrafts,
+        maxRecipes = c.maxRecipes,
+        goldSpeed = c.goldSpeed,
+        afkWeight = c.afkWeight,
+      }
+    end
+
+    styleOptions[1] = toStyleOption("cheapest", "Cheapest", anchorCand)
+    if fewerCand then
+      styleOptions[#styleOptions + 1] = toStyleOption("fewer_recipes", "Fewer recipes", fewerCand)
+    end
+    if fastestCand and fastestCand ~= afkCand then
+      styleOptions[#styleOptions + 1] = toStyleOption("fastest", "Fastest", fastestCand)
+    elseif fastestCand and fastestCand == afkCand then
+      styleOptions[#styleOptions + 1] = toStyleOption("fastest", "Fastest", fastestCand)
+      afkCand = nil
+    end
+    if afkCand then
+      styleOptions[#styleOptions + 1] = toStyleOption("afk", "Most AFK", afkCand)
+    end
+
+    local STYLE_ID_ORDER = {
+      cheapest = 0,
+      fewer_recipes = 1,
+      fastest = 2,
+      afk = 3,
+    }
+    table_sort(styleOptions, function(a, b)
+      if a.netCost ~= b.netCost then return a.netCost < b.netCost end
+      if a.id == "cheapest" and b.id ~= "cheapest" then return true end
+      if b.id == "cheapest" and a.id ~= "cheapest" then return false end
+      if a.craftTimeMs ~= b.craftTimeMs then return a.craftTimeMs < b.craftTimeMs end
+      if a.recipeCount ~= b.recipeCount then return a.recipeCount < b.recipeCount end
+      return (STYLE_ID_ORDER[a.id] or 9) < (STYLE_ID_ORDER[b.id] or 9)
+    end)
+  end
+
   local routeBounds = {
     minCost = minCostBound,
     maxCost = maxCostBound,
@@ -2335,6 +2657,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     minRecipes = minRecipesBound,
     maxRecipes = maxRecipesBound,
     presets = presetSummaries,
+    styleOptions = styleOptions,
   }
 
   -- === Subtle Per-Step Alternatives via O(1) Prefix Sums + 3D Pareto Skyline (<1ms) ===

@@ -68,16 +68,14 @@ local PROF_ICONS = {
 }
 
 local SIDE_TABS = {
-  { id = "setup",    icon = "Interface\\Icons\\INV_Misc_Gear_01", title = "Plan & Setup",          sub = "Profession, skill goal, scan & style" },
+  { id = "setup",    icon = "Interface\\Icons\\INV_Misc_Gear_01", title = "Plan & Setup",          sub = "Profession, skill goal, preferences & style" },
   { id = "route",    icon = "Interface\\Icons\\INV_Misc_Note_01", title = "Training Plan",         sub = "Preview your plan and swap any recipe" },
   { id = "shopping", icon = "Interface\\Icons\\INV_Misc_Coin_02", title = "Shopping",              sub = "Auction House & Vendor/Trainer list" },
   { id = "guide",    icon = nil,                                  title = "Guide / Craft Now",     sub = "Follow-along crafting guide" },
 }
 
-local STYLE_ROWS = {
-  { id = "cheapest", label = "Cheapest", goldSpeed = 0,   afkWeight = 0,   useMinRecipes = false },
-  { id = "fastest",  label = "Fastest",  goldSpeed = 100, afkWeight = 0,   useMinRecipes = false },
-  { id = "afk",      label = "Most AFK", goldSpeed = 0,   afkWeight = 100, useMinRecipes = true },
+local FALLBACK_STYLE_ROWS = {
+  { id = "cheapest", label = "Cheapest", goldSpeed = 0, afkWeight = 0, maxRecipes = nil },
 }
 
 local SOLID_BACKDROP = {
@@ -764,9 +762,13 @@ local function acquireStyleRow()
       if not self._selected then
         stylePanel(self, C.bgHover, { 0, 0, 0, 0 })
       end
+      if self._tipTitle or self._tipBody then
+        setTooltip(self, self._tipTitle, self._tipBody, "ANCHOR_RIGHT")
+      end
     end)
     row:SetScript("OnLeave", function(self)
       stylePanel(self, self._baseBg, { 0, 0, 0, 0 })
+      if GameTooltip then GameTooltip:Hide() end
     end)
     row:SetScript("OnClick", function(self)
       if self._onSelect then self._onSelect(self) end
@@ -778,21 +780,95 @@ end
 ----------------------------------------------------------------------
 -- HELPER LOGIC: STYLE MATCHING, TIMELINE ENRICHMENT, ALT COPY
 ----------------------------------------------------------------------
-local function detectActiveStyle(opts, result)
+local function resetStyleToCheapest(opts)
+  if not opts then
+    return
+  end
+  opts.styleId = "cheapest"
+  opts.goldSpeed = 0
+  opts.afkWeight = 0
+  opts.maxRecipes = nil
+  opts.timeValueGoldPerHour = 0
+end
+
+local function detectActiveStyle(opts, styleOpts)
   if not opts then
     return "cheapest"
   end
-  local gs = opts.goldSpeed
+  local gs = opts.goldSpeed or 0
   local afk = opts.afkWeight or 0
   local mr = opts.maxRecipes
-  local minRec = result and result.routeBounds and result.routeBounds.minRecipes
-  if afk >= 90 or (mr and minRec and mr <= minRec) then
-    return "afk"
-  end
-  if (gs ~= nil and gs >= 50) or (opts.timeValueGoldPerHour or 0) >= 60 then
-    return "fastest"
+  if type(styleOpts) == "table" and #styleOpts > 0 then
+    for i = 1, #styleOpts do
+      local o = styleOpts[i]
+      if (o.goldSpeed or 0) == gs and (o.afkWeight or 0) == afk and o.maxRecipes == mr then
+        return o.id
+      end
+    end
+    if opts.styleId then
+      for i = 1, #styleOpts do
+        if styleOpts[i].id == opts.styleId then
+          return styleOpts[i].id
+        end
+      end
+    end
+    return styleOpts[1].id or "cheapest"
   end
   return "cheapest"
+end
+
+local function formatPreferencesSummary(opts)
+  local includeVend = opts.includeVendorSellBack ~= false
+  local includeDe = opts.includeDisenchant == true
+  local parts = {}
+  if includeVend and includeDe then
+    parts[#parts + 1] = "Vendor + DE"
+  elseif includeDe then
+    parts[#parts + 1] = "DE only"
+  elseif includeVend then
+    parts[#parts + 1] = "Vendor"
+  else
+    parts[#parts + 1] = "No sell-back"
+  end
+  if opts.trainerOnly ~= false then
+    parts[#parts + 1] = "Trainer only"
+  else
+    parts[#parts + 1] = "All recipes"
+  end
+  if (opts.extraMatBufferPct or 0) > 0 then
+    parts[#parts + 1] = "+5% buffer"
+  end
+  if (opts.greenTolerance or "full") == "none" then
+    parts[#parts + 1] = "No greens"
+  end
+  return table.concat(parts, " · ")
+end
+
+local function describeStyleDelta(opt, cheapOpt)
+  if not opt or opt.id == "cheapest" or not cheapOpt then
+    return "Lowest total gold cost for your preferences."
+  end
+  local parts = {}
+  local dc = (opt.netCost or 0) - (cheapOpt.netCost or 0)
+  if dc > 0 then
+    parts[#parts + 1] = "+" .. fmtPlain(dc)
+  end
+  local dr = (cheapOpt.recipeCount or 0) - (opt.recipeCount or 0)
+  if dr > 0 then
+    parts[#parts + 1] = string.format("%d fewer recipe%s", dr, dr == 1 and "" or "s")
+  elseif dr < 0 then
+    parts[#parts + 1] = string.format("+%d recipe%s", -dr, -dr == 1 and "" or "s")
+  end
+  local dtMs = (cheapOpt.craftTimeMs or 0) - (opt.craftTimeMs or 0)
+  if dtMs >= 60000 then
+    parts[#parts + 1] = fmtShortDur(dtMs) .. " faster"
+  elseif dtMs <= -60000 then
+    parts[#parts + 1] = fmtShortDur(-dtMs) .. " slower"
+  end
+  if #parts == 0 then
+    return "Balanced alternative vs Cheapest."
+  end
+  return "vs Cheapest: " .. table.concat(parts, " · ")
 end
 
 local function trainStatus(reqSkill, liveSkill, isDone)
@@ -989,6 +1065,7 @@ local function selectProfession(slug)
   if not hasMats then
     opts.bagAware = false
   end
+  resetStyleToCheapest(opts)
   state.setupStage = hasMats and 2 or 3
   triggerSolve()
 end
@@ -1685,6 +1762,7 @@ local function renderSetupTab(result)
           opts.fromSkill = fVal
           opts.toSkill = tVal
           opts.autoSkill = (liveSkill ~= nil and fVal == liveSkill)
+          resetStyleToCheapest(opts)
         end)
       else
         rerenderNow()
@@ -1866,10 +1944,10 @@ local function renderSetupTab(result)
     drawFolded("Auction House", scanLbl, "Rescan", 4)
   end
 
-  -- STAGE 5: Preferences & Style (Indented Dungeon Finder checkboxes + 4-row Style Table)
+  -- STAGE 5: Preferences (Indented Dungeon Finder checkboxes)
   if st < 5 then
-    drawWait("Preferences & Style")
-  else
+    drawWait("Preferences")
+  elseif st == 5 then
     local includeVend = opts.includeVendorSellBack ~= false
     local includeDe = opts.includeDisenchant == true
     local recoverOn = includeVend or includeDe
@@ -1890,7 +1968,7 @@ local function renderSetupTab(result)
     setFontSize(title, 13)
     title:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
     title:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
-    title:SetText("Preferences & Style")
+    title:SetText("Preferences")
     sy = sy + 24
 
     local function addCheck(indent, checked, label, rightText, rightColor, tipTitle, tipBody, onToggle, small)
@@ -1944,6 +2022,7 @@ local function renderSetupTab(result)
             opts.includeVendorSellBack = true
             opts.includeDisenchant = state.prevDeChecked == true
           end
+          resetStyleToCheapest(opts)
         end)
       end
     )
@@ -1960,6 +2039,7 @@ local function renderSetupTab(result)
         function()
           guardedChange("Sell to vendor", function()
             opts.includeVendorSellBack = not includeVend
+            resetStyleToCheapest(opts)
           end)
         end
       )
@@ -1975,6 +2055,7 @@ local function renderSetupTab(result)
         function()
           guardedChange("Disenchant crafted items", function()
             opts.includeDisenchant = not includeDe
+            resetStyleToCheapest(opts)
           end)
         end
       )
@@ -1991,6 +2072,7 @@ local function renderSetupTab(result)
           function()
             guardedChange("DE unlucky safety margin", function()
               opts.deRisk = unluckyOn and "expected" or "unlucky"
+              resetStyleToCheapest(opts)
             end)
           end,
           true
@@ -2010,6 +2092,7 @@ local function renderSetupTab(result)
       function()
         guardedChange("Trainer recipes only", function()
           opts.trainerOnly = not trainerOnly
+          resetStyleToCheapest(opts)
         end)
       end
     )
@@ -2026,6 +2109,7 @@ local function renderSetupTab(result)
       function()
         guardedChange("Extra material buffer", function()
           opts.extraMatBufferPct = bufferOn and 0 or 5
+          resetStyleToCheapest(opts)
         end)
       end
     )
@@ -2042,20 +2126,64 @@ local function renderSetupTab(result)
       function()
         guardedChange("Allow green recipes", function()
           opts.greenTolerance = allowGreen and "none" or "full"
+          resetStyleToCheapest(opts)
         end)
       end
     )
 
-    sy = sy + 6
-    local div = acquireDivider()
-    div:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
-    div:SetWidth(w - 28)
-    div:SetColorTexture(0.28, 0.22, 0.16, 0.85)
-    sy = sy + 10
+    sy = sy + 8
+    local contBtn = acquireButton()
+    contBtn:SetHeight(25)
+    contBtn:SetIcon(nil)
+    contBtn.label:SetText("Continue")
+    contBtn:SetVariant("primary")
+    contBtn:FitWidth(94, 24)
+    contBtn:SetPoint("TOPRIGHT", sec, "TOPRIGHT", -14, -sy)
+    contBtn._tipTitle, contBtn._tipBody = nil, nil
+    contBtn._onClick = function()
+      unlockSetupTabs()
+      state.setupStage = 6
+      rerenderNow()
+    end
 
-    -- 4-row Selectable Style Comparison Table powered live by result.routeBounds.presets
+    sy = sy + 37
+    sec:SetSize(w, sy)
+    y = y + sy + 10
+  else
+    drawFolded("Preferences", formatPreferencesSummary(opts), "Change", 5)
+  end
+
+  -- STAGE 6: Style (Guarded 1..4 Gold-Sorted Style Comparison Table)
+  if st < 6 then
+    drawWait("Style")
+  else
+    local t = result and result.totals or {}
+    local styleOpts = (result and result.routeBounds and result.routeBounds.styleOptions and #result.routeBounds.styleOptions > 0)
+      and result.routeBounds.styleOptions
+      or FALLBACK_STYLE_ROWS
+    local activeStyle = detectActiveStyle(opts, styleOpts)
+    local cheapOpt = styleOpts[1]
+    for i = 1, #styleOpts do
+      if styleOpts[i].id == "cheapest" then
+        cheapOpt = styleOpts[i]
+        break
+      end
+    end
+
+    local sec = acquireBoxFrame()
+    sec:SetPoint("TOPLEFT", 0, -y)
+    stylePanel(sec, C.bgSection, C.borderBronze)
+
+    local sy = 12
+    local title = acquireText()
+    setFontSize(title, 13)
+    title:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
+    title:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
+    title:SetText("Style")
+    sy = sy + 24
+
     local tblW = w - 28
-    local tblH = 22 + #STYLE_ROWS * 28
+    local tblH = 22 + #styleOpts * 28
     local tbl = acquireBoxFrame(2)
     tbl:SetSize(tblW, tblH)
     tbl:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
@@ -2088,13 +2216,8 @@ local function renderSetupTab(result)
       fs:SetText(hd.text)
     end
 
-    local presets = result and result.routeBounds and result.routeBounds.presets or {}
-    local minRecipes = result and result.routeBounds and result.routeBounds.minRecipes or nil
-    local activeStyle = detectActiveStyle(opts, result)
-
-    for i = 1, #STYLE_ROWS do
-      local sd = STYLE_ROWS[i]
-      local pSum = presets[sd.id]
+    for i = 1, #styleOpts do
+      local sd = styleOpts[i]
       local isSel = (activeStyle == sd.id)
       local sr = acquireStyleRow()
       sr:SetWidth(tblW - 2)
@@ -2102,6 +2225,8 @@ local function renderSetupTab(result)
       sr._selected = isSel
       sr._baseBg = isSel and C.bgActive or ((i % 2 == 1) and { 0.095, 0.072, 0.052, 0.55 } or C.bgWell)
       stylePanel(sr, sr._baseBg, { 0, 0, 0, 0 })
+      sr._tipTitle = sd.label
+      sr._tipBody = describeStyleDelta(sd, cheapOpt)
 
       if isSel then
         sr.accent:Show()
@@ -2116,10 +2241,10 @@ local function renderSetupTab(result)
       end
       sr.nameFs:SetText(sd.label)
 
-      local recCnt = pSum and pSum.recipeCount or (result and #result.steps or 0)
-      local crCnt = pSum and pSum.totalCrafts or (t.totalCrafts or 0)
-      local timeMs = pSum and pSum.craftTimeMs or (t.estimatedCraftTimeMs or 0)
-      local netC = pSum and pSum.netCost or (t.netCost or 0)
+      local recCnt = isSel and (result and #result.steps or sd.recipeCount) or (sd.recipeCount or 0)
+      local crCnt = isSel and (t.totalCrafts or sd.totalCrafts) or (sd.totalCrafts or 0)
+      local timeMs = isSel and (t.estimatedCraftTimeMs or sd.craftTimeMs) or (sd.craftTimeMs or 0)
+      local netC = isSel and (t.netCost or sd.netCost) or (sd.netCost or 0)
       if opts.useBags and (t.bagSavings or 0) > 0 then
         netC = math.max(0, netC - t.bagSavings)
       end
@@ -2134,9 +2259,10 @@ local function renderSetupTab(result)
 
       sr._onSelect = function()
         guardedChange(sd.label .. " style", function()
-          opts.goldSpeed = sd.goldSpeed
-          opts.afkWeight = sd.afkWeight
-          opts.maxRecipes = sd.useMinRecipes and minRecipes or nil
+          opts.styleId = sd.id
+          opts.goldSpeed = sd.goldSpeed or 0
+          opts.afkWeight = sd.afkWeight or 0
+          opts.maxRecipes = sd.maxRecipes
           opts.timeValueGoldPerHour = 0
           if ForeverCraftCharDB and ForeverCraftCharDB.pinnedSegments then
             ForeverCraftCharDB.pinnedSegments[profSlug] = nil
@@ -4277,6 +4403,17 @@ end
 ----------------------------------------------------------------------
 -- PUBLIC LIFECYCLE & SCAN PROGRESS API
 ----------------------------------------------------------------------
+function UI.SetSetupStage(stage)
+  local n = tonumber(stage)
+  if not n or n < 1 or n > 6 then
+    return
+  end
+  closeProfMenu()
+  state.activeTab = "setup"
+  state.setupStage = math.floor(n)
+  rerenderNow()
+end
+
 function UI.SetTab(tabId)
   if tabId ~= "setup" and tabId ~= "route" and tabId ~= "shopping" and tabId ~= "guide" then
     return
@@ -4340,7 +4477,7 @@ function UI.Render(result)
   local opts = result.options or getOpts() or {}
   local profSlug = opts.profession or "tailoring"
 
-  -- Auto-advance from Setup Stage 4 (Scan) -> Stage 5 (Preferences & Style) when a live scan finishes
+  -- Auto-advance from Setup Stage 4 (Scan) -> Stage 5 (Preferences) when a live scan finishes
   local isScanningNow = ns.PriceSource and ns.PriceSource.IsScanning and ns.PriceSource.IsScanning() or false
   if state.wasScanning and not isScanningNow then
     state.wasScanning = false
@@ -4418,11 +4555,11 @@ local function initFirstOpenState()
     opts.profession = openProf
     state.profChosen = true
     local hasMats = ns.PlayerSync.HasRelevantMatsForProfession and ns.PlayerSync.HasRelevantMatsForProfession(openProf, opts.useAlts == true) or false
-    state.setupStage = (ForeverCraftCharDB and ForeverCraftCharDB.v2SetupDone) and 5 or (hasMats and 2 or 3)
+    state.setupStage = (ForeverCraftCharDB and ForeverCraftCharDB.v2SetupDone) and 6 or (hasMats and 2 or 3)
   elseif ForeverCraftCharDB and ForeverCraftCharDB.v2SetupDone then
     state.profChosen = true
     state.setupUnlocked = true
-    state.setupStage = 5
+    state.setupStage = 6
     if ForeverCraftCharDB.lastTab then
       state.activeTab = ForeverCraftCharDB.lastTab
     end

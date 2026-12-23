@@ -3155,6 +3155,15 @@ local function renderGuideTab(result)
     local isDone = item.done
     local isOpen = (item.key == openKey)
 
+    if tIdx > 1 and timeline[tIdx - 1].kind == "craft" then
+      y = y + 3
+      local sep = acquireDivider()
+      sep:SetPoint("TOPLEFT", 12, -y)
+      sep:SetWidth(w - 24)
+      sep:SetColorTexture(0.55, 0.45, 0.30, 0.35)
+      y = y + 7
+    end
+
     if not isOpen then
       -- Folded single-line accordion row (click to peek inline!)
       local row = acquireClickableRow()
@@ -3207,7 +3216,7 @@ local function renderGuideTab(result)
         local q = getRecipeQuality(profSlug, st.recipeId)
         stylePanel(ic, C.bgWell, (q == 2) and C.borderGreen or C.borderBronze)
         ic.tex:SetTexture(getRecipeIcon(profSlug, st.recipeId, st.resultItemId))
-        leftStr = string.format("%s%d. %s|r", isDone and "|cff9e988e" or qualityHex(q), item.num, st.recipeName)
+        leftStr = string.format("%s%s|r", isDone and "|cff9e988e" or qualityHex(q), st.recipeName)
         rightStr = isDone and string.format("%d-%d · Done", st.fromSkill, st.toSkill) or string.format("%d-%d · %dx", st.fromSkill, st.toSkill, st.crafts or 1)
         rightCol = isDone and C.textGreen or C.textMute
       end
@@ -3470,9 +3479,7 @@ local function renderGuideTab(result)
       setFontSize(hdr, 12.5)
       hdr:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
       hdr:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -cy)
-      hdr:SetText(isCurrent
-        and string.format("Now · Step %d of %d", item.num, totalCraftSteps)
-        or string.format("Step %d of %d", item.num, totalCraftSteps))
+      hdr:SetText(isCurrent and "Now · Craft" or "Upcoming · Craft")
 
       local spanFs = acquireText()
       setFontSize(spanFs, 11)

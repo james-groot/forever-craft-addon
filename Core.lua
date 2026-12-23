@@ -187,8 +187,8 @@ function ns.IsRouteLocked(professionSlug)
   return locked.profession == targetProf
 end
 
---- Collect bought / in-mail / manually checked / owned shopping items on a result
---- so we can warn clearly before unlocking or changing routes.
+--- Collect mats the player explicitly bought (in-mail) or manually checked off on this route
+--- so we warn clearly before stranding purchases — without false warnings on incidental bag items.
 function ns.GetProtectedRouteMats(result)
   local list = {}
   local seen = {}
@@ -207,8 +207,8 @@ function ns.GetProtectedRouteMats(result)
         local inMail = mailMap[it.itemId] or 0
         local owned = ownedMap[it.itemId] or 0
         local checked = manualMap[it.itemId] == true
-        local committedQty = math.min(it.quantity or 0, owned + inMail)
-        if inMail > 0 or checked or committedQty > 0 then
+        if inMail > 0 or checked then
+          local committedQty = (inMail > 0) and math.min(it.quantity or 0, inMail) or (it.quantity or 1)
           seen[it.itemId] = true
           list[#list + 1] = {
             itemId = it.itemId,
@@ -323,14 +323,14 @@ function ns.RequestOptionChange(label, applyFn)
     }
     if #protected > 0 then
       ns.Print(string.format(
-        "|cfff2c95cRoute Locked:|r Changing %s may switch recipes and leave bought mats unused (%s). Confirm in the window to unlock.",
-        tostring(label or "filters"),
+        "|cfff2c95cRoute Locked:|r Switching to %s may leave mats you already bought unused (%s). Confirm at the top of the window to unlock.",
+        tostring(label or "this option"),
         formatMatPreview(protected, 3)
       ))
     else
       ns.Print(string.format(
-        "|cfff2c95cRoute Locked:|r Click 'Unlock & Apply' in the window to change %s.",
-        tostring(label or "filters")
+        "|cfff2c95cRoute Locked:|r Confirm 'Unlock & Switch' at the top of the window to change to %s.",
+        tostring(label or "this option")
       ))
     end
     ns.RefreshAllViews()
@@ -384,8 +384,8 @@ function ns.RequestOptionChange(label, applyFn)
         end,
       }
       ns.Print(string.format(
-        "|cfff2c95cWarning:|r Route changed (%s) — mats you already have/checked are no longer used: %s. Click Undo if unintentional.",
-        tostring(label or "filter"),
+        "|cfff2c95cNote:|r Switching to %s no longer uses %s you already bought or checked off. Click Undo at the top of the window if you want to revert.",
+        tostring(label or "this option"),
         formatMatPreview(orphaned, 3)
       ))
       ns.RefreshAllViews()

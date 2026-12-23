@@ -69,14 +69,13 @@ local PROF_ICONS = {
 
 local SIDE_TABS = {
   { id = "setup",    icon = "Interface\\Icons\\INV_Misc_Gear_01", title = "Plan & Setup",          sub = "Profession, skill goal, scan & style" },
-  { id = "route",    icon = "Interface\\Icons\\INV_Misc_Note_01", title = "Route & Alternatives",  sub = "Suggested route & swap alternatives per step" },
+  { id = "route",    icon = "Interface\\Icons\\INV_Misc_Note_01", title = "Training Plan",         sub = "Preview your plan and swap any recipe" },
   { id = "shopping", icon = "Interface\\Icons\\INV_Misc_Coin_02", title = "Shopping",              sub = "Auction House & Vendor/Trainer list" },
   { id = "guide",    icon = nil,                                  title = "Guide / Craft Now",     sub = "Follow-along crafting guide" },
 }
 
 local STYLE_ROWS = {
   { id = "cheapest", label = "Cheapest", goldSpeed = 0,   afkWeight = 0,   useMinRecipes = false },
-  { id = "balanced", label = "Balanced", goldSpeed = 50,  afkWeight = 35,  useMinRecipes = false },
   { id = "fastest",  label = "Fastest",  goldSpeed = 100, afkWeight = 0,   useMinRecipes = false },
   { id = "afk",      label = "Most AFK", goldSpeed = 0,   afkWeight = 100, useMinRecipes = true },
 }
@@ -125,6 +124,7 @@ local widgets = {
   footerFrame = nil,
   footerLeft = nil,
   footerBtn = nil,
+  guardBanner = nil,
   emptyPanel = nil,
   modalFrame = nil,
   profMenu = nil,
@@ -780,7 +780,7 @@ end
 ----------------------------------------------------------------------
 local function detectActiveStyle(opts, result)
   if not opts then
-    return "balanced"
+    return "cheapest"
   end
   local gs = opts.goldSpeed
   local afk = opts.afkWeight or 0
@@ -789,15 +789,7 @@ local function detectActiveStyle(opts, result)
   if afk >= 90 or (mr and minRec and mr <= minRec) then
     return "afk"
   end
-  if gs ~= nil then
-    if gs >= 80 and afk <= 10 then
-      return "fastest"
-    elseif gs <= 15 and afk <= 10 then
-      return "cheapest"
-    end
-    return "balanced"
-  end
-  if (opts.timeValueGoldPerHour or 0) >= 60 then
+  if (gs ~= nil and gs >= 50) or (opts.timeValueGoldPerHour or 0) >= 60 then
     return "fastest"
   end
   return "cheapest"
@@ -1190,94 +1182,88 @@ local function ensureScanBar()
 end
 
 ----------------------------------------------------------------------
--- INLINE TOP GUARD BANNERS (Route Lock / Orphan Undo)
+-- PINNED TOP GUARD BANNER (Always visible above scroll — never scrolled off-screen!)
 ----------------------------------------------------------------------
-local function renderInlineBanners(yStart)
-  local y = yStart
-  local w = WELL_CONTENT_W
-
-  local function drawBanner(msg, primaryLbl, primaryFn, secLbl, secFn)
-    local b = acquireBoxFrame()
-    b:SetSize(w, 34)
-    b:SetPoint("TOPLEFT", 0, -y)
-    stylePanel(b, C.bgBanner, C.borderGold)
-
-    local rightX = -6
-    if secLbl then
-      local sb = acquireButton()
-      sb:SetHeight(20)
-      sb:SetIcon(nil)
-      sb.label:SetText(secLbl)
-      sb:SetVariant("secondary")
-      local sw = sb:FitWidth(54, 14)
-      sb._onClick = secFn
-      sb._tipTitle, sb._tipBody = nil, nil
-      sb:SetPoint("RIGHT", b, "RIGHT", rightX, 0)
-      rightX = rightX - sw - 4
-    end
-    if primaryLbl then
-      local pb = acquireButton()
-      pb:SetHeight(20)
-      pb:SetIcon(nil)
-      pb.label:SetText(primaryLbl)
-      pb:SetVariant("primary")
-      local pw = pb:FitWidth(62, 14)
-      pb._onClick = primaryFn
-      pb._tipTitle, pb._tipBody = nil, nil
-      pb:SetPoint("RIGHT", b, "RIGHT", rightX, 0)
-      rightX = rightX - pw - 6
-    end
-
-    local t = acquireText()
-    setFontSize(t, 10.5)
-    t:SetTextColor(C.textMain[1], C.textMain[2], C.textMain[3])
-    t:SetWordWrap(true)
-    t:SetPoint("LEFT", b, "LEFT", 8, 0)
-    t:SetWidth(math.max(120, w + rightX - 10))
-    t:SetText(msg)
-
-    y = y + 40
+local function updateGuardBanner()
+  local g = widgets.guardBanner
+  if not g then
+    return 0
   end
 
+  local msg, primLbl, primFn, secLbl, secFn = nil, nil, nil, nil, nil
   if ns.pendingChange then
     local p = ns.pendingChange
     local mats = formatProtectedList(p.protectedMats)
-    local msg
     if p.isUnlockOnly then
-      msg = "|cfff2c95cRoute Locked:|r Unlock with bought mats (" .. mats .. ")?"
+      msg = "|cfff2c95cRoute locked:|r You already bought " .. mats .. ". Unlock anyway?"
+      primLbl = "Unlock"
     elseif mats ~= "" then
-      msg = string.format("|cfff2c95cRoute Locked:|r '%s' may strand %s.", p.label or "change", mats)
+      msg = string.format("|cfff2c95cRoute locked:|r You already bought %s. Unlock to switch to %s?", mats, p.label or "this option")
+      primLbl = "Unlock & Switch"
     else
-      msg = string.format("|cfff2c95cRoute Locked:|r Unlock to apply '%s'?", p.label or "change")
+      msg = string.format("|cfff2c95cRoute locked:|r Unlock to switch to %s?", p.label or "this option")
+      primLbl = "Unlock & Switch"
     end
-    drawBanner(
-      msg,
-      p.isUnlockOnly and "Unlock" or "Unlock & Apply",
-      function() if ns.ConfirmPendingChange then ns.ConfirmPendingChange() end end,
-      "Keep Locked",
-      function() if ns.CancelPendingChange then ns.CancelPendingChange() end end
-    )
+    primFn = function() if ns.ConfirmPendingChange then ns.ConfirmPendingChange() end end
+    secLbl = "Keep Locked"
+    secFn = function() if ns.CancelPendingChange then ns.CancelPendingChange() end end
   elseif ns.orphanWarning then
     local wInfo = ns.orphanWarning
     local mats = formatProtectedList(wInfo.items)
-    drawBanner(
-      string.format("|cfff2c95cRoute Changed:|r Unused mats: %s.", mats),
-      "Undo",
-      function() if ns.UndoLastRouteChange then ns.UndoLastRouteChange() end end,
-      "Keep New",
-      function() if ns.DismissOrphanWarning then ns.DismissOrphanWarning() end end
-    )
+    msg = string.format("|cfff2c95cHeads up:|r This change no longer uses %s you bought or checked off.", mats)
+    primLbl = "Undo"
+    primFn = function() if ns.UndoLastRouteChange then ns.UndoLastRouteChange() end end
+    secLbl = "Keep New"
+    secFn = function() if ns.DismissOrphanWarning then ns.DismissOrphanWarning() end end
   elseif ns.lockedScanNotice then
-    drawBanner(
-      "|cfff2c95cAH Prices Saved:|r Route stayed locked to protect bought mats.",
-      "Unlock",
-      function() if ns.RequestUnlockRoute then ns.RequestUnlockRoute() end end,
-      "Dismiss",
-      function() ns.lockedScanNotice = nil; rerenderNow() end
-    )
+    msg = "|cfff2c95cPrices updated:|r Your route stayed locked so bought mats aren't changed."
+    primLbl = "Unlock"
+    primFn = function() if ns.RequestUnlockRoute then ns.RequestUnlockRoute() end end
+    secLbl = "Dismiss"
+    secFn = function() ns.lockedScanNotice = nil; rerenderNow() end
   end
 
-  return y
+  if not msg then
+    g:Hide()
+    return 0
+  end
+
+  local rightX = -8
+  if secLbl then
+    g.secBtn.label:SetText(secLbl)
+    g.secBtn:SetVariant("secondary")
+    local sw = g.secBtn:FitWidth(62, 16)
+    g.secBtn._onClick = secFn
+    g.secBtn:ClearAllPoints()
+    g.secBtn:SetPoint("RIGHT", g, "RIGHT", rightX, 0)
+    g.secBtn:Show()
+    rightX = rightX - sw - 6
+  else
+    g.secBtn:Hide()
+  end
+
+  if primLbl then
+    g.primBtn.label:SetText(primLbl)
+    g.primBtn:SetVariant("primary")
+    local pw = g.primBtn:FitWidth(68, 16)
+    g.primBtn._onClick = primFn
+    g.primBtn:ClearAllPoints()
+    g.primBtn:SetPoint("RIGHT", g, "RIGHT", rightX, 0)
+    g.primBtn:Show()
+    rightX = rightX - pw - 8
+  else
+    g.primBtn:Hide()
+  end
+
+  local fullW = WELL_CONTENT_W + 14
+  g.msg:SetWidth(math.max(150, fullW + rightX - 12))
+  g.msg:SetText(msg)
+  g:Show()
+  return 54
+end
+
+local function renderInlineBanners(yStart)
+  return yStart
 end
 
 ----------------------------------------------------------------------
@@ -2164,9 +2150,9 @@ local function renderSetupTab(result)
     local viewAltBtn = acquireButton()
     viewAltBtn:SetHeight(26)
     viewAltBtn:SetIcon(nil)
-    viewAltBtn.label:SetText("View Alternatives")
+    viewAltBtn.label:SetText("See Plan")
     viewAltBtn:SetVariant("primary")
-    viewAltBtn:FitWidth(134, 24)
+    viewAltBtn:FitWidth(104, 24)
     viewAltBtn:SetPoint("TOPRIGHT", sec, "TOPRIGHT", -14, -sy)
     viewAltBtn._tipTitle, viewAltBtn._tipBody = nil, nil
     viewAltBtn._onClick = function()
@@ -2196,12 +2182,12 @@ local function renderRouteTab(result)
     liveSkill, liveMaxSkill = ns.PlayerSync.GetProfessionSkill(profSlug)
   end
 
-  -- Top row: Suggested Route + Reset swaps / calm hint
+  -- Top row: Training Plan + human subtext explaining the swap button
   local hdrTxt = acquireText()
   setFontSize(hdrTxt, 13)
   hdrTxt:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
   hdrTxt:SetPoint("TOPLEFT", 2, -y)
-  hdrTxt:SetText("Suggested Route")
+  hdrTxt:SetText("Training Plan")
 
   local pinnedSegs = ns.GetPinnedSegments and ns.GetPinnedSegments(profSlug) or {}
   if #pinnedSegs > 0 then
@@ -2213,19 +2199,20 @@ local function renderRouteTab(result)
     rstBtn:FitWidth(84, 16)
     rstBtn:SetPoint("TOPRIGHT", widgets.scrollChild, "TOPLEFT", w, -y + 2)
     rstBtn._tipTitle = "Reset Swaps"
-    rstBtn._tipBody = "Restore all manually swapped steps back to the optimizer default."
+    rstBtn._tipBody = "Restore all manually swapped steps back to the default plan."
     rstBtn._onClick = function()
       if ns.ClearPinnedSegments then ns.ClearPinnedSegments(profSlug) end
     end
-  else
-    local hint = acquireText()
-    setFontSize(hint, 10.5)
-    hint:SetJustifyH("RIGHT")
-    hint:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
-    hint:SetPoint("TOPRIGHT", widgets.scrollChild, "TOPLEFT", w - 2, -y - 2)
-    hint:SetText("Click swap on any row for alternatives")
   end
-  y = y + 26
+
+  local subHint = acquireText()
+  setFontSize(subHint, 10.5)
+  subHint:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
+  subHint:SetPoint("TOPLEFT", 2, -(y + 19))
+  subHint:SetWidth(w - 4)
+  subHint:SetWordWrap(true)
+  subHint:SetText("Use the swap button on any step if you'd rather craft a different recipe.")
+  y = y + 38
 
   local timeline = buildUnifiedTimeline(result, liveSkill, liveMaxSkill)
   -- Strictly ONE highlighted element per view: open alt drawer if open, else the single current actionable row.
@@ -4147,6 +4134,29 @@ function UI.Build()
     widgets.layers[d] = lf
   end
 
+  -- Pinned Top Guard Banner inside well (always visible whenever route is locked or bought mats affected!)
+  local guard = makeBox("Frame", "ForeverCraftGuardBanner", well)
+  guard:SetPoint("TOPLEFT", 6, -6)
+  guard:SetPoint("TOPRIGHT", -6, -6)
+  guard:SetHeight(48)
+  guard:SetFrameLevel(((well.GetFrameLevel and well:GetFrameLevel()) or 10) + 15)
+  stylePanel(guard, C.bgBanner, C.borderGold)
+
+  local gMsg = guard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  setFontSize(gMsg, 10.5)
+  gMsg:SetPoint("LEFT", guard, "LEFT", 10, 0)
+  gMsg:SetJustifyH("LEFT")
+  gMsg:SetWordWrap(true)
+  gMsg:SetTextColor(C.textMain[1], C.textMain[2], C.textMain[3])
+  guard.msg = gMsg
+
+  local gSec = createStyledButton(guard, 72, 22, "Keep Locked", "secondary", nil)
+  guard.secBtn = gSec
+  local gPrim = createStyledButton(guard, 96, 22, "Unlock & Switch", "primary", nil)
+  guard.primBtn = gPrim
+  guard:Hide()
+  widgets.guardBanner = guard
+
   -- Pinned Bottom Footer inside well (shown on Tab 2 Route & Tab 3 Shopping)
   local footer = makeBox("Frame", nil, well)
   footer:SetPoint("BOTTOMLEFT", 3, 3)
@@ -4312,6 +4322,7 @@ function UI.Render(result)
     if widgets.fromBox then widgets.fromBox:Hide() end
     if widgets.toBox then widgets.toBox:Hide() end
     if widgets.scanBarContainer then widgets.scanBarContainer:Hide() end
+    if widgets.guardBanner then widgets.guardBanner:Hide() end
     if widgets.footerFrame then widgets.footerFrame:Hide() end
     if widgets.scrollFrame then widgets.scrollFrame:Hide() end
     if widgets.emptyPanel then widgets.emptyPanel:Show() end
@@ -4364,15 +4375,17 @@ function UI.Render(result)
 
   hideUnusedPools()
 
-  -- Adjust scroll viewport bottom pad cleanly for pinned footer vs full well
+  -- Update pinned top guard banner & adjust scroll viewport top/bottom pads cleanly
+  local bannerH = updateGuardBanner()
+  local topPad = 8 + bannerH
   local botPad = hasFooter and (FOOTER_H + 8) or 8
   local rightPad = widgets.scrollBar and -24 or -28
   widgets.scrollFrame:ClearAllPoints()
-  widgets.scrollFrame:SetPoint("TOPLEFT", 10, -8)
+  widgets.scrollFrame:SetPoint("TOPLEFT", 10, -topPad)
   widgets.scrollFrame:SetPoint("BOTTOMRIGHT", rightPad, botPad)
   if widgets.scrollBar then
     widgets.scrollBar:ClearAllPoints()
-    widgets.scrollBar:SetPoint("TOPRIGHT", widgets.wellFrame, "TOPRIGHT", -6, -10)
+    widgets.scrollBar:SetPoint("TOPRIGHT", widgets.wellFrame, "TOPRIGHT", -6, -(topPad + 2))
     widgets.scrollBar:SetPoint("BOTTOMRIGHT", widgets.wellFrame, "BOTTOMRIGHT", -6, hasFooter and (FOOTER_H + 10) or 10)
   end
 

@@ -338,12 +338,18 @@ local function resolveStepDisenchantInfo(evalResult, vendorPerItem, count, deRis
   if not evalResult then
     return nil
   end
-  local z = (deRisk == "safe") and 1 or 0
   local n = math_max(0, count)
   local expectedTotal = round(n * evalResult.evPerItem)
-  local riskAdjustedTotal = math_max(0, round(n * evalResult.evPerItem - z * math_sqrt(n * evalResult.varPerItem)))
+  local riskAdjustedTotal
+  if deRisk == "unlucky" then
+    riskAdjustedTotal = math_max(0, round(n * evalResult.evPerItem * 0.90))
+  else
+    local z = (deRisk == "safe") and 1 or 0
+    riskAdjustedTotal = math_max(0, round(n * evalResult.evPerItem - z * math_sqrt(n * evalResult.varPerItem)))
+  end
   local vendorTotal = n * vendorPerItem
   local usedDe = (n > 0) and (riskAdjustedTotal > vendorTotal)
+  local isMarginal = (vendorPerItem > 0) and (n > 0) and (math_abs(riskAdjustedTotal - vendorTotal) <= math_max(300 * n, round(vendorTotal * 0.15)))
   local skipReason = nil
   if not usedDe and n > 0 then
     skipReason = (expectedTotal <= vendorTotal) and "vendor_higher" or "small_batch_risk"
@@ -360,6 +366,7 @@ local function resolveStepDisenchantInfo(evalResult, vendorPerItem, count, deRis
     riskAdjustedTotal = riskAdjustedTotal,
     vendorTotal = vendorTotal,
     usedDe = usedDe,
+    isMarginal = isMarginal,
     skipReason = skipReason,
     yields = evalResult.yields,
   }
@@ -391,9 +398,12 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
   local maxRecipesOpt = (type(options.maxRecipes) == "number" and options.maxRecipes >= 1)
     and math_floor(options.maxRecipes) or nil
 
+  local includeVendorSellBack = options.includeVendorSellBack ~= false
   local includeDisenchant = options.includeDisenchant == true
-  local deRisk = (options.deRisk == "safe") and "safe" or "expected"
+  local deRisk = (options.deRisk == "safe" or options.deRisk == "unlucky") and options.deRisk or "expected"
   local deZ = (deRisk == "safe") and 1 or 0
+  local extraMatBufferPct = (type(options.extraMatBufferPct) == "number" and options.extraMatBufferPct == options.extraMatBufferPct and options.extraMatBufferPct > 0)
+    and clamp(round(options.extraMatBufferPct), 0, 50) or 0
   local riskZ = RNG_RISK_Z[rngRisk] or 0
   local minAllowedProb = GREEN_MIN_PROB[greenTolerance] or 0.01
   local useBags = options.useBags == true
@@ -605,10 +615,11 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     if disp == "keep" then
       return 0, "keep"
     end
-    local vendorSell = math_max(0, res[RES_SELL] or 0)
+    local rawVendorSell = math_max(0, res[RES_SELL] or 0)
     if disp == "vendor" then
-      return vendorSell, (vendorSell > 0 and "vendor" or "none")
+      return rawVendorSell, (rawVendorSell > 0 and "vendor" or "none")
     end
+    local vendorSell = includeVendorSellBack and rawVendorSell or 0
     if disp == "ah" then
       local curve = priceLookup(resId)
       if curve then
@@ -667,7 +678,12 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     if not deEval then
       return baseVal
     end
-    local floorPerUnit = math_max(0, deEval.evPerItem - deZ * math_sqrt(deEval.varPerItem / math_max(1, estBatchUnits)))
+    local floorPerUnit
+    if deRisk == "unlucky" then
+      floorPerUnit = math_max(0, deEval.evPerItem * 0.90)
+    else
+      floorPerUnit = math_max(0, deEval.evPerItem - deZ * math_sqrt(deEval.varPerItem / math_max(1, estBatchUnits)))
+    end
     if forceDe then
       return floorPerUnit
     end
@@ -1633,7 +1649,12 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       if st.isMilestone then
         st.crafts = 1
       else
-        st.crafts = math_max(1, math_ceil(st.expectedCrafts + riskZ * st.craftSigma))
+        local baseCrafts = math_max(1, math_ceil(st.expectedCrafts + riskZ * st.craftSigma))
+        if extraMatBufferPct > 0 then
+          st.crafts = math_max(1, math_ceil((baseCrafts * (100 + extraMatBufferPct)) / 100))
+        else
+          st.crafts = baseCrafts
+        end
       end
     end
     return merged, rngSkillPoints, totalVarianceSum
@@ -1753,8 +1774,10 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
 
     local recovery = 0
     local craftTimeMs = 0
+    local presetTotalCrafts = 0
     for i = 1, #prodConsumed do
       local pc = prodConsumed[i]
+      presetTotalCrafts = presetTotalCrafts + pc.crafts
       local castMs = (pc.r[R_CASTMS] and pc.r[R_CASTMS] > 0) and pc.r[R_CASTMS] or 3000
       craftTimeMs = craftTimeMs + round(pc.crafts * castMs)
       if not pc.isMilestone then
@@ -1769,7 +1792,8 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
           if (includeDisenchant or forceDe) and dispOverride ~= "keep" and dispOverride ~= "vendor" and dispOverride ~= "ah" then
             local deEval = getDeEval(pc.r, forceDe)
             if deEval then
-              local vendorPerItem = (resTuple and resTuple[RES_SELL]) and math_max(0, resTuple[RES_SELL]) or 0
+              local rawVendorPerItem = (resTuple and resTuple[RES_SELL]) and math_max(0, resTuple[RES_SELL]) or 0
+              local vendorPerItem = includeVendorSellBack and rawVendorPerItem or 0
               local deInfo = resolveStepDisenchantInfo(deEval, vendorPerItem, surplus, deRisk)
               if deInfo and (forceDe or (deInfo.usedDe and deInfo.riskAdjustedTotal > stepRec)) then
                 stepRec = deInfo.riskAdjustedTotal
@@ -1781,7 +1805,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       end
     end
 
-    return grossAh + vendSup + patCost - recovery, craftTimeMs, #mSteps
+    return grossAh + vendSup + patCost - recovery, craftTimeMs, #mSteps, presetTotalCrafts
   end
 
   local merged, rngSkillPoints, totalVarianceSum = mergeChosenSteps(finalPass.chosenBySkill)
@@ -2076,10 +2100,11 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     local forceDe = (dispOverride == "de")
 
     local resaleVal, resaleSrc = getResaleUnitValue(r)
-    local deEval = ((includeDisenchant or forceDe) and not st.isMilestone and dispOverride ~= "keep" and dispOverride ~= "vendor" and dispOverride ~= "ah")
+    local deEval = ((includeDisenchant or forceDe) and not st.isMilestone and dispOverride ~= "keep" and dispOverride ~= "ah")
       and getDeEval(r, forceDe)
       or nil
-    local vendorPerItem = (resTuple and resTuple[RES_SELL]) and math_max(0, resTuple[RES_SELL]) or 0
+    local rawVendorPerItem = (resTuple and resTuple[RES_SELL]) and math_max(0, resTuple[RES_SELL]) or 0
+    local vendorPerItem = (includeVendorSellBack or dispOverride == "vendor") and rawVendorPerItem or 0
     local deInfo = ((includeDisenchant or forceDe) and not st.isMilestone and deEval)
       and resolveStepDisenchantInfo(deEval, vendorPerItem, surplusUnits, deRisk)
       or nil
@@ -2087,10 +2112,12 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     local resaleCredit = (st.isMilestone or dispOverride == "keep") and 0 or (surplusUnits * resaleVal)
     local activeResaleKind = (dispOverride == "keep") and "keep" or ((resaleCredit > 0) and resaleSrc or "none")
 
-    if deInfo and (forceDe or (deInfo.usedDe and deInfo.riskAdjustedTotal > resaleCredit)) then
+    if deInfo and dispOverride ~= "vendor" and (forceDe or (deInfo.usedDe and deInfo.riskAdjustedTotal > resaleCredit)) then
       resaleCredit = deInfo.riskAdjustedTotal
       activeResaleKind = "de"
       deInfo.usedDe = true
+    elseif deInfo and dispOverride == "vendor" then
+      deInfo.usedDe = false
     end
 
     if activeResaleKind == "ah" then
@@ -2155,6 +2182,14 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
         if deRisk == "safe" then
           notes[#notes + 1] = string.format(
             "Disenchant (%s iLvl %d): %s -1s floor (EV %s) vs %s vend",
+            deInfo.category, deInfo.itemLevel,
+            ns.Pricing.FormatCopperPlain(deInfo.riskAdjustedTotal),
+            ns.Pricing.FormatCopperPlain(deInfo.expectedTotal),
+            ns.Pricing.FormatCopperPlain(deInfo.vendorTotal)
+          )
+        elseif deRisk == "unlucky" then
+          notes[#notes + 1] = string.format(
+            "Disenchant (%s iLvl %d): %s (-10%% unlucky, EV %s) vs %s vend",
             deInfo.category, deInfo.itemLevel,
             ns.Pricing.FormatCopperPlain(deInfo.riskAdjustedTotal),
             ns.Pricing.FormatCopperPlain(deInfo.expectedTotal),
@@ -2267,12 +2302,13 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     local pd = presetDefs[pIdx]
     local pGph = goldSpeedToGph(pd.goldSpeed)
     local pChosen = solveViterbiOnMatrix(finalPass.matrix, pGph, pd.afkWeight, pd.maxRecipes)
-    local pNet, pTime, pCnt = computePresetTotals(pChosen, estQtyFinal, pGph)
+    local pNet, pTime, pCnt, pCrafts = computePresetTotals(pChosen, estQtyFinal, pGph)
     presetSummaries[pd.id] = {
       id = pd.id,
       netCost = pNet,
       craftTimeMs = pTime,
       recipeCount = pCnt,
+      totalCrafts = pCrafts,
       maxRecipes = pd.maxRecipes,
       goldSpeed = pd.goldSpeed,
       afkWeight = pd.afkWeight,
@@ -2426,7 +2462,10 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
     local sumVar = pe.pVar[b] - pe.pVar[a]
     local sumExp = pe.pExp[b] - pe.pExp[a]
     if sumExp <= 0 then return nil end
-    local crafts = math_max(1, math_ceil(sumMean + riskZ * math_sqrt(sumVar)))
+    local baseCrafts = math_max(1, math_ceil(sumMean + riskZ * math_sqrt(sumVar)))
+    local crafts = (extraMatBufferPct > 0)
+      and math_max(1, math_ceil((baseCrafts * (100 + extraMatBufferPct)) / 100))
+      or baseCrafts
     local craftTimeMs = round(crafts * pe.castMs)
     local scale = crafts / sumExp
     local estNet = round(((pe.pGrossExp[b] - pe.pCreditExp[b]) - (pe.pGrossExp[a] - pe.pCreditExp[a])) * scale)
@@ -2582,9 +2621,11 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       greenTolerance = greenTolerance,
       rngRisk = rngRisk,
       includeAhResale = includeAhResale,
+      includeVendorSellBack = includeVendorSellBack,
       timeValueGoldPerHour = timeValueGoldPerHour,
       includeDisenchant = includeDisenchant,
       deRisk = deRisk,
+      extraMatBufferPct = extraMatBufferPct,
       maxRecipes = maxRecipesOpt,
       goldSpeed = goldSpeed,
       afkWeight = (afkWeight > 0) and afkWeight or nil,

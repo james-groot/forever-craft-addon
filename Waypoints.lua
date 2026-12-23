@@ -244,6 +244,37 @@ function Waypoints.SetPin(mapId, x, y, title)
   return setAny
 end
 
+--- Clear any active native Blizzard user waypoint pin.
+function Waypoints.ClearPin()
+  if C_Map and C_Map.ClearUserWaypoint then
+    pcall(C_Map.ClearUserWaypoint)
+  end
+  if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then
+    pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, false)
+  elseif C_SuperTrackManager and C_SuperTrackManager.SetSuperTrackedUserWaypoint then
+    pcall(C_SuperTrackManager.SetSuperTrackedUserWaypoint, false)
+  end
+end
+
+--- Resolve the appropriate profession trainer for learning a recipe at reqSkill.
+function Waypoints.GetTrainerForSkill(professionSlug, faction, reqSkill)
+  local profMeta = ns.PROFESSION_MAP and ns.PROFESSION_MAP[professionSlug]
+  local fac = (faction == "horde") and "horde" or "alliance"
+  local trainers = profMeta and profMeta.trainers and profMeta.trainers[fac]
+  if not trainers then
+    return nil
+  end
+  local s = reqSkill or 1
+  if s > 225 then
+    return trainers.artisan or trainers.expert or trainers.journeyman or trainers.apprentice
+  elseif s > 150 then
+    return trainers.expert or trainers.artisan or trainers.journeyman or trainers.apprentice
+  elseif s > 75 then
+    return trainers.journeyman or trainers.expert or trainers.apprentice
+  end
+  return trainers.apprentice or trainers.journeyman or trainers.expert
+end
+
 --- Pin a trainer (or Shift-click to pin the departure boat/zeppelin/tram hub instead) and print travel route.
 function Waypoints.PinTrainer(trainer, faction, pinTransitInstead)
   local plan = Waypoints.BuildTrainerPlan(trainer, faction)
@@ -433,6 +464,14 @@ function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
       castTimeMs = st.castTimeMs,
       craftTimeMs = math.floor((st.craftTimeMs or 0) * ratio + 0.5),
       resultItemId = st.resultItemId,
+      resultName = st.resultName,
+      resultSellPrice = st.resultSellPrice,
+      resultNonStackable = st.resultNonStackable,
+      resultIsBag = st.resultIsBag,
+      surplusUnits = st.surplusUnits and math.max(0, math.floor(st.surplusUnits * ratio + 0.5)) or nil,
+      consumedUnits = st.consumedUnits and math.floor(st.consumedUnits * ratio + 0.5) or nil,
+      dispositionOverride = st.dispositionOverride,
+      canAutoVendor = st.canAutoVendor,
       sourceType = st.sourceType,
       crafts = partCrafts,
       expectedCrafts = math.floor(expPart * 10 + 0.5) / 10,
@@ -444,6 +483,7 @@ function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
       netCost = math.floor((st.netCost or 0) * ratio + 0.5),
       resaleSource = st.resaleSource,
       disenchant = isFirstPart and st.disenchant or nil,
+      alternatives = isFirstPart and st.alternatives or nil,
       materials = scaleMaterials(st.materials, partCrafts),
       notes = isFirstPart and st.notes or {},
       trainer = nil,

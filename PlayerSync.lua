@@ -9,6 +9,7 @@ local playerSkills = {} -- [professionSlug] = { skill = number, maxSkill = numbe
 local bagCounts = {} -- [itemId] = count (live bags 0..4)
 local prevBagCounts = {} -- snapshot before last refresh for in-mail delta reconciliation
 local mergedOwned = {} -- [itemId] = bags + cached bank
+local knownRecipesByProf = {} -- [professionSlug] = { ids = {}, names = {}, scanned = true }
 local syncFrame = nil
 local pendingBagRefresh = false
 local bagRefreshTimer = 0
@@ -202,8 +203,168 @@ function PlayerSync.RefreshSkills()
   playerSkills = updated
   if foundAnyOpenProf then
     openProfessionSlug = openSlug
+    if openSlug and openSlug ~= "__other__" then
+      PlayerSync.RefreshKnownRecipes(openSlug)
+    end
   end
   return playerSkills
+end
+
+local function getKnownStore(slug, createIfMissing)
+  if not slug then
+    return nil
+  end
+  local store = knownRecipesByProf[slug]
+  if not store and ForeverCraftCharDB and type(ForeverCraftCharDB.knownRecipes) == "table" and type(ForeverCraftCharDB.knownRecipes[slug]) == "table" then
+    store = ForeverCraftCharDB.knownRecipes[slug]
+    knownRecipesByProf[slug] = store
+  end
+  if not store and createIfMissing then
+    store = { ids = {}, names = {}, scanned = false }
+    knownRecipesByProf[slug] = store
+    if ForeverCraftCharDB then
+      ForeverCraftCharDB.knownRecipes = ForeverCraftCharDB.knownRecipes or {}
+      ForeverCraftCharDB.knownRecipes[slug] = store
+    end
+  end
+  return store
+end
+
+--- Scan currently open TradeSkill / Professions window to cache all known recipes for this profession.
+function PlayerSync.RefreshKnownRecipes(profSlug)
+  local slug = profSlug or openProfessionSlug
+  if not slug or slug == "__other__" then
+    return false
+  end
+
+  local ids = {}
+  local names = {}
+  local scanned = false
+
+  -- 1. Modern WoW: Forever 1.60.1+ C_TradeSkillUI
+  if C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs and C_TradeSkillUI.GetRecipeInfo then
+    local okIds, allIds = pcall(C_TradeSkillUI.GetAllRecipeIDs)
+    if okIds and type(allIds) == "table" and #allIds > 0 then
+      scanned = true
+      for i = 1, #allIds do
+        local rid = allIds[i]
+        local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, rid)
+        if okInfo and type(info) == "table" and info.learned == true then
+          ids[rid] = true
+          if type(info.name) == "string" and info.name ~= "" then
+            names[info.name:lower()] = true
+          end
+        end
+      end
+    end
+  end
+
+  -- 2. Legacy Classic Era TradeSkill fallback
+  if not scanned and GetNumTradeSkills and GetTradeSkillInfo then
+    local okNum, num = pcall(GetNumTradeSkills)
+    if okNum and type(num) == "number" and num > 0 then
+      scanned = true
+      for i = 1, num do
+        local okInfo, name, skillType = pcall(GetTradeSkillInfo, i)
+        if okInfo and type(name) == "string" and name ~= "" and skillType ~= "header" then
+          names[name:lower()] = true
+          if GetTradeSkillRecipeLink then
+            local okLink, link = pcall(GetTradeSkillRecipeLink, i)
+            if okLink and type(link) == "string" then
+              local spellId = tonumber(link:match("enchant:(%d+)")) or tonumber(link:match("spell:(%d+)"))
+              if spellId then
+                ids[spellId] = true
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if scanned then
+    local store = getKnownStore(slug, true)
+    if store then
+      -- Preserve any manually marked recipes while refreshing live knowns
+      for k, v in pairs(ids) do store.ids[k] = v end
+      for k, v in pairs(names) do store.names[k] = v end
+      store.scanned = true
+    end
+  end
+  return scanned
+end
+
+--- Manually mark a recipe known (or toggle) in local cache (e.g. clicking "I Learned It").
+function PlayerSync.MarkRecipeKnown(profSlug, recipeId, recipeName, knownFlag)
+  local slug = profSlug or openProfessionSlug
+  if not slug then
+    return
+  end
+  local store = getKnownStore(slug, true)
+  if not store then
+    return
+  end
+  local val = (knownFlag == nil) and true or (knownFlag == true)
+  if recipeId then
+    store.ids[recipeId] = val or nil
+  end
+  if type(recipeName) == "string" and recipeName ~= "" then
+    store.names[recipeName:lower()] = val or nil
+  end
+end
+
+--- Check if player owns any relevant crafting reagents for a profession in bags/bank(/alts).
+function PlayerSync.HasRelevantMatsForProfession(professionSlug, includeAlts)
+  local owned = PlayerSync.GetOwnedCounts(includeAlts == true)
+  if not owned or next(owned) == nil then
+    return false, 0
+  end
+  local recipes = ns.RecipesByProfession and ns.RecipesByProfession[professionSlug]
+  if not recipes then
+    return false, 0
+  end
+  local seen = {}
+  local distinctOwned = 0
+  for i = 1, #recipes do
+    local mats = recipes[i][6]
+    if mats then
+      for j = 1, #mats do
+        local matId = mats[j][1]
+        if matId and not seen[matId] then
+          seen[matId] = true
+          if (owned[matId] or 0) > 0 then
+            distinctOwned = distinctOwned + 1
+          end
+        end
+      end
+    end
+  end
+  return distinctOwned > 0, distinctOwned
+end
+
+--- Check if player already owns every required shopping item for a solved route.
+function PlayerSync.HasAllMatsForResult(result, includeAlts)
+  if not result then
+    return false
+  end
+  local owned = PlayerSync.GetOwnedCounts(includeAlts == true)
+  local totalItems = 0
+  local function checkList(list)
+    if not list then return true end
+    for i = 1, #list do
+      local it = list[i]
+      if not it.isPattern then
+        totalItems = totalItems + 1
+        if (owned[it.itemId] or 0) < (it.quantity or 0) then
+          return false
+        end
+      end
+    end
+    return true
+  end
+  local okAh = checkList(result.ahShoppingList)
+  local okVend = checkList(result.vendorShoppingList)
+  return totalItems > 0 and okAh and okVend
 end
 
 function PlayerSync.GetOpenProfessionSlug()
@@ -641,16 +802,34 @@ function PlayerSync.GetCraftableFromBags(mats)
   return (maxCrafts == math.huge) and 0 or maxCrafts
 end
 
---- Check if a recipe is known in the open TradeSkill window (best-effort; returns nil if unknown/window closed).
-function PlayerSync.IsRecipeKnown(recipeId)
-  if not recipeId then
-    return nil
+--- Check if a recipe is known in the open TradeSkill window or cached known recipes.
+--- Returns true if known, false if known-list was scanned and recipe is absent, or nil if never scanned.
+function PlayerSync.IsRecipeKnown(recipeId, recipeName, profSlug)
+  local slug = profSlug or openProfessionSlug or (ForeverCraftCharDB and ForeverCraftCharDB.options and ForeverCraftCharDB.options.profession)
+  local store = slug and getKnownStore(slug, false) or nil
+  if store then
+    if recipeId and store.ids[recipeId] == true then
+      return true
+    end
+    if type(recipeName) == "string" and recipeName ~= "" and store.names[recipeName:lower()] == true then
+      return true
+    end
   end
-  if C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo then
+
+  if recipeId and C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo then
     local ok, info = pcall(C_TradeSkillUI.GetRecipeInfo, recipeId)
     if ok and type(info) == "table" then
-      return info.learned == true
+      if info.learned == true then
+        return true
+      end
+      if openProfessionSlug and slug == openProfessionSlug and info.learned == false then
+        return false
+      end
     end
+  end
+
+  if store and store.scanned then
+    return false
   end
   return nil
 end

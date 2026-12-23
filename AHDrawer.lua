@@ -13,23 +13,23 @@ local MAX_SELL_STACKS_PER_CLICK = 12 -- Matches WoW's 12-slot Buyback tab so eve
 local MAX_MAIL_ATTACHMENTS = 12
 
 local C = {
-  bgCanvas  = { 0.055, 0.067, 0.090, 0.98 },
-  bgPanel   = { 0.067, 0.082, 0.118, 0.98 },
-  bgInset   = { 0.047, 0.059, 0.086, 1.00 },
-  bgHover   = { 0.098, 0.120, 0.172, 1.00 },
-  bgActive  = { 0.133, 0.161, 0.227, 1.00 },
-  bgGold    = { 0.250, 0.200, 0.075, 0.55 },
-  bgEmerald = { 0.070, 0.235, 0.175, 0.65 },
-  bgWarn    = { 0.300, 0.165, 0.055, 0.70 },
-  border    = { 0.122, 0.145, 0.200, 1.00 },
-  borderHi  = { 0.227, 0.278, 0.388, 1.00 },
-  borderAu  = { 0.949, 0.788, 0.361, 0.65 },
-  borderEm  = { 0.204, 0.827, 0.600, 0.75 },
-  textMain  = { 0.933, 0.945, 0.973 },
-  textSub   = { 0.812, 0.835, 0.886 },
-  textMute  = { 0.486, 0.518, 0.588 },
-  gold      = { 0.949, 0.788, 0.361 },
-  emerald   = { 0.204, 0.827, 0.600 },
+  bgCanvas  = { 0.078, 0.063, 0.051, 0.98 }, -- #14100d warm dark soot shell
+  bgPanel   = { 0.098, 0.075, 0.055, 0.98 }, -- #19130e warm dark bronze slat
+  bgInset   = { 0.051, 0.039, 0.031, 1.00 }, -- #0d0a08 recessed soot well
+  bgHover   = { 0.175, 0.130, 0.088, 1.00 }, -- warm bronze hover
+  bgActive  = { 0.235, 0.165, 0.095, 1.00 }, -- warm amber-bronze active
+  bgGold    = { 0.431, 0.098, 0.094, 0.96 }, -- #6e1918 matte wine-claret primary
+  bgEmerald = { 0.090, 0.255, 0.120, 0.92 }, -- warm uncommon green confirm
+  bgWarn    = { 0.310, 0.175, 0.055, 0.85 }, -- amber caution
+  border    = { 0.245, 0.195, 0.140, 1.00 }, -- subtle dark bronze
+  borderHi  = { 0.416, 0.329, 0.208, 1.00 }, -- #6a5435 antique bronze
+  borderAu  = { 0.949, 0.788, 0.361, 0.78 }, -- #f2c95c warm gold
+  borderEm  = { 0.243, 0.878, 0.243, 0.75 }, -- #3ee03e uncommon green
+  textMain  = { 0.922, 0.890, 0.827 },       -- #ebe3d3 warm parchment
+  textSub   = { 0.784, 0.753, 0.706 },       -- #c8c0b4
+  textMute  = { 0.643, 0.620, 0.588 },       -- #a49e96 muted warm gray
+  gold      = { 0.949, 0.788, 0.361 },       -- #f2c95c
+  emerald   = { 0.243, 0.878, 0.243 },       -- #3ee03e
 }
 
 local SOLID_BACKDROP = {
@@ -720,6 +720,43 @@ function AHDrawer.IsActive()
   return isAHVisible or isMerchantVisible or isBankVisible or isMailVisible
 end
 
+function AHDrawer.Open()
+  if not isAHVisible then
+    return false
+  end
+  drawerCollapsed = false
+  if ForeverCraftCharDB then
+    ForeverCraftCharDB.hasOpenedMain = true
+  end
+  ensureDrawer()
+  if toggleTab then
+    toggleTab:Hide()
+  end
+  anchorDrawerToAH()
+  if drawer then
+    drawer:Show()
+  end
+  local rem = getRemainingAHItems(ns.lastResult)
+  local first = findSelectedItem(rem)
+  if first and isCommodityCandidate(first) and supportsCommodityBuy() then
+    requestCommoditySearch(first.itemId)
+  end
+  AHDrawer.Refresh(ns.lastResult)
+  return true
+end
+
+function AHDrawer.UpdateScanProgress(progress)
+  if not drawer or not drawer.scanBtn then
+    return
+  end
+  if progress and progress.scanning then
+    local pct = tonumber(progress.pct) or 0
+    drawer.scanBtn.label:SetText(string.format("%d%%", pct))
+  else
+    drawer.scanBtn.label:SetText("Scan")
+  end
+end
+
 function AHDrawer.Refresh(result)
   if isMerchantVisible then
     AHDrawer.RefreshMerchantBar(result)
@@ -852,7 +889,7 @@ function AHDrawer.Refresh(result)
         row._baseBg = C.bgInset
         row._baseBd = C.bgInset
       else
-        row._baseBg = (rIdx % 2 == 0) and { 0.062, 0.076, 0.108, 0.98 } or C.bgPanel
+        row._baseBg = (rIdx % 2 == 0) and { 0.072, 0.056, 0.043, 0.96 } or C.bgPanel
         row._baseBd = row._baseBg
       end
       stylePanel(row, row._baseBg, row._baseBd)
@@ -1625,6 +1662,27 @@ local function shouldAutoOpenDrawer()
     end
   end
   return false
+end
+
+function AHDrawer.IsMerchantOpen()
+  return isMerchantVisible == true or (MerchantFrame and MerchantFrame.IsShown and MerchantFrame:IsShown()) or false
+end
+
+function AHDrawer.BuyMerchantSupplies()
+  if not AHDrawer.IsMerchantOpen() then
+    return false
+  end
+  if #merchantMatches == 0 and ns.lastResult then
+    merchantMatches, merchantTotalCopper = scanMerchantMatches(ns.lastResult)
+  end
+  if #merchantMatches == 0 then
+    if ns.Print then
+      ns.Print("This vendor doesn't sell any remaining supplies on your Shopping list.")
+    end
+    return false
+  end
+  executeMerchantBuy()
+  return true
 end
 
 function AHDrawer.Init()

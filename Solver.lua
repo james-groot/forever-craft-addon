@@ -2631,6 +2631,7 @@ function Solver.OptimizeRoute(priceLookup, priceSourceKind, options, ownedCounts
       afkWeight = (afkWeight > 0) and afkWeight or nil,
       pinnedSegments = (#normalizedPins > 0) and normalizedPins or nil,
       useBags = useBags,
+      bagAware = bagAware,
     },
     steps = steps,
     ahShoppingList = ahShoppingList,

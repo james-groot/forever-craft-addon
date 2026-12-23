@@ -313,18 +313,20 @@ function PlayerSync.MarkRecipeKnown(profSlug, recipeId, recipeName, knownFlag)
   end
 end
 
---- Check if player owns any relevant crafting reagents for a profession in bags/bank(/alts).
-function PlayerSync.HasRelevantMatsForProfession(professionSlug, includeAlts)
+--- Return sorted list of relevant crafting reagents owned for a profession in bags/bank(/alts).
+--- Each entry: { itemId = number, name = string, count = number }
+function PlayerSync.GetRelevantMatsForProfession(professionSlug, includeAlts)
+  local list = {}
   local owned = PlayerSync.GetOwnedCounts(includeAlts == true)
   if not owned or next(owned) == nil then
-    return false, 0
+    return list
   end
   local recipes = ns.RecipesByProfession and ns.RecipesByProfession[professionSlug]
   if not recipes then
-    return false, 0
+    return list
   end
   local seen = {}
-  local distinctOwned = 0
+  local items = ns.Items or {}
   for i = 1, #recipes do
     local mats = recipes[i][6]
     if mats then
@@ -332,14 +334,29 @@ function PlayerSync.HasRelevantMatsForProfession(professionSlug, includeAlts)
         local matId = mats[j][1]
         if matId and not seen[matId] then
           seen[matId] = true
-          if (owned[matId] or 0) > 0 then
-            distinctOwned = distinctOwned + 1
+          local cnt = owned[matId] or 0
+          if cnt > 0 then
+            local it = items[matId]
+            local name = (type(it) == "table" and it[1]) or mats[j][3] or ("Item " .. tostring(matId))
+            list[#list + 1] = { itemId = matId, name = name, count = cnt }
           end
         end
       end
     end
   end
-  return distinctOwned > 0, distinctOwned
+  table.sort(list, function(a, b)
+    if a.count ~= b.count then
+      return a.count > b.count
+    end
+    return a.name < b.name
+  end)
+  return list
+end
+
+--- Check if player owns any relevant crafting reagents for a profession in bags/bank(/alts).
+function PlayerSync.HasRelevantMatsForProfession(professionSlug, includeAlts)
+  local list = PlayerSync.GetRelevantMatsForProfession(professionSlug, includeAlts)
+  return #list > 0, #list
 end
 
 --- Check if player already owns every required shopping item for a solved route.

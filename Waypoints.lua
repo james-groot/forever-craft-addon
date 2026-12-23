@@ -60,6 +60,67 @@ function Waypoints.GetPlayerLocation()
   return mapId, continent
 end
 
+--- Resolve the nearest capital-city trainer for the player's current map/continent.
+--- Priority: exact same mapId -> same continent -> default trainer.
+function Waypoints.ResolveNearestTrainer(trainer)
+  if not trainer then
+    return nil
+  end
+  local alts = trainer.alternates
+  if type(alts) ~= "table" or #alts == 0 then
+    return trainer
+  end
+  local playerMapId, playerContinent = Waypoints.GetPlayerLocation()
+  if not playerMapId and not playerContinent then
+    return trainer
+  end
+  local ZONE_ROUTING = getZoneRouting()
+  local sameContinentMatch = nil
+  local candidates = { trainer }
+  for i = 1, #alts do
+    candidates[#candidates + 1] = alts[i]
+  end
+  for i = 1, #candidates do
+    local cand = candidates[i]
+    local z = cand and cand.zone and ZONE_ROUTING[cand.zone] or nil
+    if z then
+      if playerMapId and z.mapId == playerMapId then
+        return cand
+      end
+      if not sameContinentMatch and playerContinent and z.continent == playerContinent then
+        sameContinentMatch = cand
+      end
+    end
+  end
+  return sameContinentMatch or trainer
+end
+
+--- Open the World Map focused on mapId (guarded against combat lockdown & API variants).
+function Waypoints.OpenMapAt(mapId)
+  if not mapId then
+    return false
+  end
+  if InCombatLockdown and InCombatLockdown() then
+    return false
+  end
+  local opened = false
+  if C_Map and C_Map.OpenWorldMap then
+    local ok = pcall(C_Map.OpenWorldMap, mapId)
+    opened = ok
+  elseif OpenWorldMap then
+    local ok = pcall(OpenWorldMap, mapId)
+    opened = ok
+  end
+  if not opened and ShowUIPanel and WorldMapFrame then
+    local ok = pcall(ShowUIPanel, WorldMapFrame)
+    opened = ok
+  end
+  if WorldMapFrame and WorldMapFrame.SetMapID then
+    pcall(WorldMapFrame.SetMapID, WorldMapFrame, mapId)
+  end
+  return opened
+end
+
 --- Build a concise, faction-aware travel plan (flight path + boat/zeppelin/tram) to a trainer.
 --- Returns { mapId, x, y, title, routeText, transitHub, isSameZone, isCrossContinent }
 function Waypoints.BuildTrainerPlan(trainer, faction)
@@ -84,36 +145,36 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
   local routeText
 
   if isSameZone then
-    routeText = string.format("Same zone: head to %s (%s)", trainer.zone, trainer.coords or "map pin")
+    routeText = nil
   elseif fac == "alliance" and playerMapId == 1453 and targetMapId == 1429 then
-    routeText = "Ride out of Stormwind SE to " .. trainer.zone .. (trainer.coords and (" (" .. trainer.coords .. ")") or "")
+    routeText = "Ride southeast out of Stormwind to " .. trainer.zone .. (trainer.coords and (" (" .. trainer.coords .. ")") or "") .. "."
   elseif fac == "alliance" and playerMapId == 1453 and targetMapId == 1455 and TRANSIT_HUBS.sw_tram then
     transitHub = TRANSIT_HUBS.sw_tram
-    routeText = transitHub.short .. " -> " .. trainer.zone
+    routeText = transitHub.short .. "."
   elseif fac == "alliance" and playerMapId == 1455 and targetMapId == 1453 and TRANSIT_HUBS.if_tram then
     transitHub = TRANSIT_HUBS.if_tram
-    routeText = transitHub.short .. " -> " .. trainer.zone
+    routeText = transitHub.short .. "."
   elseif isCrossContinent then
     if fac == "alliance" then
       if playerContinent == "ek" and targetContinent == "kalimdor" then
         if playerMapId == 1434 and targetRegion == "south_kal" then
           transitHub = TRANSIT_HUBS.bootybay_ratchet
-          routeText = "Take Booty Bay Boat -> Ratchet (Barrens) -> Fly to " .. fp
+          routeText = "Take the boat from Booty Bay to Ratchet, then fly to " .. fp .. "."
         elseif targetRegion == "north_kal" then
           transitHub = TRANSIT_HUBS.menethil_auberdine
-          local base = transitHub and transitHub.short or "Menethil Harbor Boat -> Auberdine"
+          local base = transitHub and transitHub.short or "Fly to Menethil Harbor and take the boat to Auberdine"
           if targetMapId == 1457 then
-            routeText = base .. " -> Boat to Rut'theran Village -> Pink portal to Darnassus"
+            routeText = base .. ", then boat to Rut'theran Village and take the portal up to Darnassus."
           else
-            routeText = base .. " -> Fly to " .. fp
+            routeText = base .. ", then fly to " .. fp .. "."
           end
         else
           transitHub = TRANSIT_HUBS.menethil_theramore
-          local base = transitHub and transitHub.short or "Menethil Harbor Boat -> Theramore"
+          local base = transitHub and transitHub.short or "Fly to Menethil Harbor and take the boat to Theramore"
           if targetMapId == 1445 then
-            routeText = base .. " (trainer is in Theramore!)"
+            routeText = base .. "."
           else
-            routeText = base .. " -> Fly to " .. fp
+            routeText = base .. ", then fly to " .. fp .. "."
           end
         end
       else
@@ -121,7 +182,7 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
         local departPrefix = ""
         if playerMapId == 1457 then
           transitHub = TRANSIT_HUBS.auberdine_menethil
-          departPrefix = "Pink portal to Rut'theran Village -> Boat to Auberdine -> Boat to Menethil Harbor"
+          departPrefix = "Take the portal to Rut'theran Village, boat to Auberdine, then boat to Menethil Harbor"
         elseif playerMapId == 1438 or playerMapId == 1439 or playerMapId == 1440 then
           transitHub = TRANSIT_HUBS.auberdine_menethil
         elseif targetMapId == 1434 then
@@ -129,11 +190,11 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
         else
           transitHub = TRANSIT_HUBS.theramore_menethil
         end
-        local baseTrip = (departPrefix ~= "") and departPrefix or (transitHub and transitHub.short or "Take boat to Eastern Kingdoms")
+        local baseTrip = (departPrefix ~= "") and departPrefix or (transitHub and transitHub.short or "Take a boat to Eastern Kingdoms")
         if targetMapId == 1434 and transitHub == TRANSIT_HUBS.ratchet_bootybay then
-          routeText = baseTrip .. " (trainer is in Booty Bay!)"
+          routeText = baseTrip .. "."
         else
-          routeText = baseTrip .. " -> Fly to " .. fp
+          routeText = baseTrip .. ", then fly to " .. fp .. "."
         end
       end
     else
@@ -144,11 +205,11 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
         else
           transitHub = TRANSIT_HUBS.tirisfal_org
         end
-        local base = transitHub and transitHub.short or "Take Zeppelin to Orgrimmar"
+        local base = transitHub and transitHub.short or "Take the zeppelin to Orgrimmar"
         if targetMapId == 1454 then
-          routeText = base
+          routeText = base .. "."
         else
-          routeText = base .. " -> Fly to " .. fp
+          routeText = base .. ", then fly to " .. fp .. "."
         end
       else
         -- Horde Kalimdor -> EK
@@ -157,27 +218,27 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
         else
           transitHub = TRANSIT_HUBS.org_undercity
         end
-        local base = transitHub and transitHub.short or "Take Zeppelin to Eastern Kingdoms"
+        local base = transitHub and transitHub.short or "Take the zeppelin to Eastern Kingdoms"
         if targetMapId == 1458 then
-          routeText = base
+          routeText = base .. "."
         else
-          routeText = base .. " -> Fly to " .. fp
+          routeText = base .. ", then fly to " .. fp .. "."
         end
       end
     end
   elseif playerContinent == nil and targetContinent == "kalimdor" and fac == "alliance" then
     if targetRegion == "north_kal" then
       transitHub = TRANSIT_HUBS.menethil_auberdine
-      routeText = "From EK: " .. (transitHub and transitHub.short or "Boat to Auberdine") .. " -> " .. fp
+      routeText = "If you are in Eastern Kingdoms, " .. (transitHub and transitHub.short or "take the boat to Auberdine") .. ", then fly to " .. fp .. "."
     else
       transitHub = TRANSIT_HUBS.menethil_theramore
-      routeText = "From EK: " .. (transitHub and transitHub.short or "Boat to Theramore") .. " -> " .. fp
+      routeText = "If you are in Eastern Kingdoms, " .. (transitHub and transitHub.short or "take the boat to Theramore") .. "."
     end
   elseif playerContinent == nil and targetContinent == "ek" and fac == "horde" then
     transitHub = (targetRegion == "south_ek") and TRANSIT_HUBS.org_gromgol or TRANSIT_HUBS.org_undercity
-    routeText = "From Kalimdor: " .. (transitHub and transitHub.short or "Zeppelin to EK") .. " -> " .. fp
+    routeText = "If you are in Kalimdor, " .. (transitHub and transitHub.short or "take the zeppelin to Eastern Kingdoms") .. ", then fly to " .. fp .. "."
   else
-    routeText = "Fly to " .. fp .. " -> " .. trainer.zone .. (trainer.coords and (" (" .. trainer.coords .. ")") or "")
+    routeText = "Fly to " .. fp .. ", then head to " .. trainer.zone .. "."
   end
 
   local title = string.format("%s (%s)", trainer.name, trainer.tier and (trainer.tier:sub(1, 1):upper() .. trainer.tier:sub(2)) or "Trainer")
@@ -265,17 +326,21 @@ function Waypoints.GetTrainerForSkill(professionSlug, faction, reqSkill)
     return nil
   end
   local s = reqSkill or 1
+  local chosen
   if s > 225 then
-    return trainers.artisan or trainers.expert or trainers.journeyman or trainers.apprentice
+    chosen = trainers.artisan or trainers.expert or trainers.journeyman or trainers.apprentice
   elseif s > 150 then
-    return trainers.expert or trainers.artisan or trainers.journeyman or trainers.apprentice
+    chosen = trainers.expert or trainers.artisan or trainers.journeyman or trainers.apprentice
   elseif s > 75 then
-    return trainers.journeyman or trainers.expert or trainers.apprentice
+    chosen = trainers.journeyman or trainers.expert or trainers.apprentice
+  else
+    chosen = trainers.apprentice or trainers.journeyman or trainers.expert
   end
-  return trainers.apprentice or trainers.journeyman or trainers.expert
+  return Waypoints.ResolveNearestTrainer(chosen)
 end
 
---- Pin a trainer (or Shift-click to pin the departure boat/zeppelin/tram hub instead) and print travel route.
+--- Pin a trainer (or Shift-click to pin the departure boat/zeppelin/tram hub instead),
+--- open the World Map focused on that zone outside combat, and print travel route.
 function Waypoints.PinTrainer(trainer, faction, pinTransitInstead)
   local plan = Waypoints.BuildTrainerPlan(trainer, faction)
   if not plan then
@@ -286,14 +351,20 @@ function Waypoints.PinTrainer(trainer, faction, pinTransitInstead)
   if pinTransitInstead and plan.transitHub then
     local h = plan.transitHub
     pinned = Waypoints.SetPin(h.mapId, h.x, h.y, h.label)
+    if h.mapId then
+      Waypoints.OpenMapAt(h.mapId)
+    end
     if ns.Print then
-      ns.Print(string.format("Pinned transit: |cfff2c95c%s|r (%.1f, %.1f)  |cff80899d— %s|r", h.label, h.x, h.y, plan.routeText))
+      ns.Print(string.format("Pinned transit: |cfff2c95c%s|r (%.1f, %.1f)%s", h.label, h.x, h.y, plan.routeText and (" — " .. plan.routeText) or ""))
     end
     return pinned
   end
 
   if plan.mapId and plan.x and plan.y then
     pinned = Waypoints.SetPin(plan.mapId, plan.x, plan.y, plan.title)
+  end
+  if plan.mapId then
+    Waypoints.OpenMapAt(plan.mapId)
   end
 
   local link = ""
@@ -314,7 +385,9 @@ function Waypoints.PinTrainer(trainer, faction, pinTransitInstead)
       link
     )
     ns.Print(msg)
-    ns.Print("|cffcfd5e2Route:|r " .. plan.routeText)
+    if plan.routeText and plan.routeText ~= "" then
+      ns.Print("|cffcfd5e2How to get there:|r " .. plan.routeText)
+    end
     if not pinned and plan.x and plan.y then
       ns.Print("|cff7c8496Note: Native map pins are restricted on this map — use the coords above or install TomTom.|r")
     elseif plan.transitHub and plan.isCrossContinent then
@@ -354,6 +427,7 @@ function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
   local artisanGate = isQuestArtisan and 225 or 200
 
   local function makeTrainerAction(t, atSkill, capBefore)
+    t = Waypoints.ResolveNearestTrainer(t)
     local isDone = false
     if liveMaxSkill ~= nil then
       isDone = (liveMaxSkill >= t.cap)

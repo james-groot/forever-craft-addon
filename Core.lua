@@ -19,6 +19,7 @@ local DEFAULT_OPTIONS = {
   deRisk = "expected",
   extraMatBufferPct = 0,
   useBags = true,
+  bagAware = false,
   useAlts = false,
   autoSkill = true,
   autoStopCraft = true,
@@ -897,6 +898,7 @@ function ns.RecomputeAndRender()
     result = deepCopy(ForeverCraftCharDB.lockedRoute)
     result.isLocked = true
     result.options.useBags = opts.useBags
+    result.options.bagAware = (opts.useBags == true) and (opts.bagAware == true)
     result.options.useAlts = opts.useAlts
     local bagSavings = 0
     local function refreshOwned(list)
@@ -939,7 +941,7 @@ function ns.RecomputeAndRender()
       afkWeight = opts.afkWeight,
       pinnedSegments = (type(profPins) == "table" and #profPins > 0) and profPins or nil,
       useBags = opts.useBags,
-      bagAware = opts.useBags == true,
+      bagAware = (opts.useBags == true) and (opts.bagAware == true),
       itemDispositions = ForeverCraftCharDB.itemDispositions,
       excludedItems = ForeverCraftCharDB.excludedItems,
     }

@@ -102,16 +102,16 @@ local state = {
   activeTab = "setup",
   lastRenderedTab = nil,
   setupStage = 1,
+  setupUnlocked = false,
   profChosen = false,
   matsDecided = false,
+  matsExpanded = false,
   profMenuOpen = false,
   lastScanMode = nil,
   wasScanning = false,
   prevDeChecked = false,
   openAltKey = nil,
   peekGuideKey = nil,
-  pinnedMapKey = nil,
-  pinnedMapInfo = nil,
   manualTrainedTiers = {},
 }
 
@@ -939,29 +939,25 @@ local function buildUnifiedTimeline(result, liveSkill, liveMaxSkill)
   return out, craftNum
 end
 
-local function pinTrainerAndTrack(pinKey, trainer, faction)
-  if not trainer then
-    return
+local function isSetupUnlocked()
+  return (ns.DataPackLoaded == true and ns.lastResult ~= nil)
+    and (state.setupUnlocked == true or (ForeverCraftCharDB ~= nil and ForeverCraftCharDB.v2SetupDone == true))
+end
+
+local function unlockSetupTabs()
+  state.setupUnlocked = true
+  if ForeverCraftCharDB then
+    ForeverCraftCharDB.v2SetupDone = true
   end
-  if state.pinnedMapKey == pinKey then
-    state.pinnedMapKey = nil
-    state.pinnedMapInfo = nil
-    if ns.Waypoints and ns.Waypoints.ClearPin then
-      ns.Waypoints.ClearPin()
-    end
-    rerenderNow()
+end
+
+local function pinTrainerAndTrack(trainer, faction)
+  if not trainer then
     return
   end
   if ns.Waypoints and ns.Waypoints.PinTrainer then
     ns.Waypoints.PinTrainer(trainer, faction, IsShiftKeyDown and IsShiftKeyDown())
   end
-  state.pinnedMapKey = pinKey
-  state.pinnedMapInfo = {
-    npc = trainer.name,
-    zone = trainer.zone,
-    coords = trainer.coords,
-  }
-  rerenderNow()
 end
 
 ----------------------------------------------------------------------
@@ -993,12 +989,14 @@ local function selectProfession(slug)
   end
   state.profChosen = true
   state.matsDecided = false
+  state.matsExpanded = false
   state.openAltKey = nil
   state.peekGuideKey = nil
-  state.pinnedMapKey = nil
-  state.pinnedMapInfo = nil
   local hasMats = ns.PlayerSync and ns.PlayerSync.HasRelevantMatsForProfession(slug, opts.useAlts == true) or false
   opts.useBags = hasMats
+  if not hasMats then
+    opts.bagAware = false
+  end
   state.setupStage = hasMats and 2 or 3
   triggerSolve()
 end
@@ -1192,9 +1190,9 @@ local function ensureScanBar()
 end
 
 ----------------------------------------------------------------------
--- INLINE TOP GUARD BANNERS (Route Lock / Orphan Undo / Map Pin)
+-- INLINE TOP GUARD BANNERS (Route Lock / Orphan Undo)
 ----------------------------------------------------------------------
-local function renderInlineBanners(yStart, showPinBanner)
+local function renderInlineBanners(yStart)
   local y = yStart
   local w = WELL_CONTENT_W
 
@@ -1279,23 +1277,6 @@ local function renderInlineBanners(yStart, showPinBanner)
     )
   end
 
-  if showPinBanner and state.pinnedMapInfo then
-    local info = state.pinnedMapInfo
-    local cPart = (info.coords and info.coords ~= "") and (" (" .. info.coords .. ")") or ""
-    drawBanner(
-      string.format("|cfff2c95cMap Pin:|r %s — %s%s", info.npc or "Trainer", info.zone or "", cPart),
-      nil,
-      nil,
-      "Clear",
-      function()
-        state.pinnedMapKey = nil
-        state.pinnedMapInfo = nil
-        if ns.Waypoints and ns.Waypoints.ClearPin then ns.Waypoints.ClearPin() end
-        rerenderNow()
-      end
-    )
-  end
-
   return y
 end
 
@@ -1305,11 +1286,14 @@ end
 local function renderSetupTab(result)
   local opts = getOpts() or {}
   local w = WELL_CONTENT_W
-  local y = renderInlineBanners(2, false)
+  local y = renderInlineBanners(2)
   local profSlug = opts.profession or "tailoring"
   local profName = getProfName(profSlug)
   local liveSkill = ns.PlayerSync and ns.PlayerSync.GetProfessionSkill(profSlug)
-  local hasMats = ns.PlayerSync and ns.PlayerSync.HasRelevantMatsForProfession(profSlug, opts.useAlts == true) or false
+  local foundMats = (ns.PlayerSync and ns.PlayerSync.GetRelevantMatsForProfession)
+    and ns.PlayerSync.GetRelevantMatsForProfession(profSlug, opts.useAlts == true)
+    or {}
+  local hasMats = (#foundMats > 0)
   local hasAllMats = hasMats and result and ns.PlayerSync and ns.PlayerSync.HasAllMatsForResult(result, opts.useAlts == true) or false
 
   -- Strictly skip stage 2 if player has zero relevant materials!
@@ -1456,64 +1440,205 @@ local function renderSetupTab(result)
   if hasMats then
     if st == 2 then
       local sec = acquireBoxFrame()
-      sec:SetSize(w, 114)
       sec:SetPoint("TOPLEFT", 0, -y)
       stylePanel(sec, C.bgSection, C.borderBronze)
 
+      local sy = 12
       local title = acquireText()
       setFontSize(title, 13)
       title:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
-      title:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -12)
+      title:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
       title:SetText("Materials Found")
+      sy = sy + 20
 
       local sub = acquireText()
-      setFontSize(sub, 11.5)
+      setFontSize(sub, 11)
       sub:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
-      sub:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -36)
+      sub:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
       sub:SetWidth(w - 28)
+      sub:SetWordWrap(true)
       sub:SetText(hasAllMats
-        and string.format("You already have all the materials you need for %s in your bags & bank. Do you want to use them or buy new ones?", profName)
-        or string.format("We found materials for %s in your bags & bank. Do you want to use them or buy new ones?", profName))
+        and string.format("You already have all materials for %s in your bags & bank:", profName)
+        or string.format("Found %d %s material%s in your bags & bank:", #foundMats, profName, #foundMats == 1 and "" or "s"))
+      sy = sy + 20
 
-      local useBtn = acquireButton()
-      useBtn:SetHeight(25)
-      useBtn:SetIcon(nil)
-      useBtn.label:SetText("Use Existing")
-      useBtn:SetVariant("primary")
-      local uw = useBtn:FitWidth(104, 22)
-      useBtn:SetPoint("BOTTOMRIGHT", sec, "BOTTOMRIGHT", -14, 12)
-      useBtn._tipTitle, useBtn._tipBody = nil, nil
-      useBtn._onClick = function()
-        state.matsDecided = true
-        state.setupStage = 3
-        if opts.useBags ~= true then
-          guardedChange("Use existing materials", function() opts.useBags = true end)
-        else
+      -- Compact list of detected materials with item icons + names + counts
+      local maxInline = 6
+      local showCount = state.matsExpanded and #foundMats or math.min(#foundMats, maxInline)
+      local matRowH = 22
+      local listH = showCount * matRowH + 4
+      local trench = acquireBoxFrame(2)
+      trench:SetSize(w - 28, listH)
+      trench:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
+      stylePanel(trench, C.bgTrench, C.borderDim)
+
+      for mi = 1, showCount do
+        local m = foundMats[mi]
+        local ry = (mi - 1) * matRowH + 2
+        local ic = acquireIconBox()
+        ic:SetSize(18, 18)
+        ic:SetPoint("TOPLEFT", trench, "TOPLEFT", 6, -(ry + 2))
+        stylePanel(ic, C.bgWell, C.borderSubtle)
+        ic.tex:SetTexture(getItemIconSafe(m.itemId))
+        ic._onEnter = nil
+        ic._onClick = nil
+
+        local mName = acquireText()
+        setFontSize(mName, 11)
+        mName:SetPoint("LEFT", ic, "RIGHT", 7, 0)
+        mName:SetWidth(w - 122)
+        mName:SetWordWrap(false)
+        mName:SetTextColor(C.textMain[1], C.textMain[2], C.textMain[3])
+        mName:SetText(m.name or ("Item " .. tostring(m.itemId)))
+
+        local mCnt = acquireText()
+        setFontSize(mCnt, 11)
+        mCnt:SetJustifyH("RIGHT")
+        mCnt:SetPoint("TOPRIGHT", trench, "TOPRIGHT", -8, -(ry + 5))
+        mCnt:SetWidth(58)
+        mCnt:SetWordWrap(false)
+        mCnt:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
+        mCnt:SetText("x" .. tostring(m.count or 0))
+      end
+      sy = sy + listH + 4
+
+      if #foundMats > maxInline then
+        local expBtn = acquireButton()
+        expBtn:SetHeight(18)
+        expBtn:SetIcon(nil)
+        expBtn.label:SetText(state.matsExpanded and "Show fewer" or string.format("Show all %d items", #foundMats))
+        setFontSize(expBtn.label, 10.5)
+        expBtn:SetVariant("link")
+        expBtn:FitWidth(96, 8)
+        expBtn:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
+        expBtn._tipTitle, expBtn._tipBody = nil, nil
+        expBtn._onClick = function()
+          state.matsExpanded = not state.matsExpanded
           rerenderNow()
         end
+        sy = sy + 20
+      else
+        sy = sy + 4
       end
 
-      local buyBtn = acquireButton()
-      buyBtn:SetHeight(25)
-      buyBtn:SetIcon(nil)
-      buyBtn.label:SetText("Buy New Ones")
-      buyBtn:SetVariant("secondary")
-      buyBtn:FitWidth(108, 22)
-      buyBtn:SetPoint("RIGHT", useBtn, "LEFT", -8, 0)
-      buyBtn._tipTitle, buyBtn._tipBody = nil, nil
-      buyBtn._onClick = function()
+      -- 3 Clear Material Strategy Options (radio-selectable rows)
+      local matModes = {
+        {
+          id = "use",
+          label = "Use what I have",
+          desc = "Optimal market route, minus owned mats",
+          useBags = true,
+          bagAware = false,
+          active = (opts.useBags ~= false) and (opts.bagAware ~= true),
+        },
+        {
+          id = "stitch",
+          label = "Stitch around what I have (cheapest)",
+          desc = "Weaves recipes around leftovers to cut spend",
+          useBags = true,
+          bagAware = true,
+          active = (opts.useBags ~= false) and (opts.bagAware == true),
+        },
+        {
+          id = "ignore",
+          label = "Ignore bags (full buy list)",
+          desc = "Ignores owned items for a clean shopping list",
+          useBags = false,
+          bagAware = false,
+          active = (opts.useBags == false),
+        },
+      }
+
+      for oi = 1, #matModes do
+        local optDef = matModes[oi]
+        local row = acquireClickableRow()
+        row:SetSize(w - 28, 38)
+        row:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
+        row._baseBg = optDef.active and C.bgActive or C.bgSlatAlt
+        row._baseBd = optDef.active and { 0.85, 0.70, 0.30, 0.58 } or C.borderDim
+        row._hoverBg = optDef.active and C.bgActive or C.bgHover
+        row._hoverBd = optDef.active and C.borderGold or C.borderBronze
+        row:SetAlpha(1)
+        stylePanel(row, row._baseBg, row._baseBd)
+        if optDef.active then
+          row.leftAccent:SetColorTexture(0.91, 0.76, 0.22, 1)
+          row.leftAccent:Show()
+        else
+          row.leftAccent:Hide()
+        end
+
+        local radio = acquireBoxFrame(4)
+        radio:SetSize(12, 12)
+        radio:SetPoint("LEFT", row, "LEFT", 10, 0)
+        stylePanel(radio, C.bgInput, optDef.active and C.borderGold or C.borderInput)
+        if optDef.active then
+          local dot = acquireBoxFrame(5)
+          dot:SetSize(6, 6)
+          dot:SetPoint("CENTER", radio, "CENTER", 0, 0)
+          stylePanel(dot, { 0.96, 0.76, 0.16, 1 }, { 0.96, 0.76, 0.16, 1 })
+        end
+
+        local oTitle = acquireText()
+        setFontSize(oTitle, 11.5)
+        oTitle:SetPoint("TOPLEFT", row, "TOPLEFT", 30, -5)
+        oTitle:SetWidth(w - 68)
+        oTitle:SetWordWrap(false)
+        oTitle:SetTextColor(
+          optDef.active and C.textGold[1] or C.textMain[1],
+          optDef.active and C.textGold[2] or C.textMain[2],
+          optDef.active and C.textGold[3] or C.textMain[3]
+        )
+        oTitle:SetText(optDef.label)
+
+        local oDesc = acquireText()
+        setFontSize(oDesc, 10)
+        oDesc:SetPoint("TOPLEFT", row, "TOPLEFT", 30, -21)
+        oDesc:SetWidth(w - 68)
+        oDesc:SetWordWrap(false)
+        oDesc:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
+        oDesc:SetText(optDef.desc)
+
+        row._onEnter = nil
+        row._onClick = function()
+          state.matsDecided = true
+          if opts.useBags ~= optDef.useBags or (opts.bagAware == true) ~= optDef.bagAware then
+            guardedChange(optDef.label, function()
+              opts.useBags = optDef.useBags
+              opts.bagAware = optDef.bagAware
+            end)
+          else
+            rerenderNow()
+          end
+        end
+        sy = sy + 43
+      end
+
+      sy = sy + 4
+      local contBtn = acquireButton()
+      contBtn:SetHeight(25)
+      contBtn:SetIcon(nil)
+      contBtn.label:SetText("Continue")
+      contBtn:SetVariant("primary")
+      contBtn:FitWidth(94, 24)
+      contBtn:SetPoint("TOPRIGHT", sec, "TOPRIGHT", -14, -sy)
+      contBtn._tipTitle, contBtn._tipBody = nil, nil
+      contBtn._onClick = function()
         state.matsDecided = true
         state.setupStage = 3
-        if opts.useBags ~= false then
-          guardedChange("Buy new materials", function() opts.useBags = false end)
-        else
-          rerenderNow()
-        end
+        rerenderNow()
       end
+      sy = sy + 37
 
-      y = y + 124
+      sec:SetSize(w, sy)
+      y = y + sy + 10
     elseif st > 2 then
-      drawFolded("Materials", opts.useBags and "Using existing" or "Buying new", "Change", 2)
+      local matsModeLbl = "Ignore bags"
+      if opts.useBags ~= false and opts.bagAware == true then
+        matsModeLbl = "Stitch around owned"
+      elseif opts.useBags ~= false then
+        matsModeLbl = "Use owned"
+      end
+      drawFolded("Materials", matsModeLbl, "Change", 2)
     end
   end
 
@@ -1666,6 +1791,7 @@ local function renderSetupTab(result)
         contBtn._tipTitle, contBtn._tipBody = nil, nil
         contBtn._onClick = function()
           state.lastScanMode = "existing"
+          unlockSetupTabs()
           state.setupStage = 5
           rerenderNow()
         end
@@ -1730,6 +1856,7 @@ local function renderSetupTab(result)
         contBtn._tipTitle, contBtn._tipBody = nil, nil
         contBtn._onClick = function()
           state.lastScanMode = "existing"
+          unlockSetupTabs()
           state.setupStage = 5
           rerenderNow()
         end
@@ -2043,7 +2170,7 @@ local function renderSetupTab(result)
     viewAltBtn:SetPoint("TOPRIGHT", sec, "TOPRIGHT", -14, -sy)
     viewAltBtn._tipTitle, viewAltBtn._tipBody = nil, nil
     viewAltBtn._onClick = function()
-      if ForeverCraftCharDB then ForeverCraftCharDB.v2SetupDone = true end
+      unlockSetupTabs()
       UI.SetTab("route")
     end
 
@@ -2061,7 +2188,7 @@ end
 local function renderRouteTab(result)
   local opts = result.options
   local w = WELL_CONTENT_W
-  local y = renderInlineBanners(2, true)
+  local y = renderInlineBanners(2)
   local profSlug = opts.profession or "tailoring"
   local faction = opts.faction or (ns.PlayerSync and ns.PlayerSync.GetPlayerFaction()) or "alliance"
   local liveSkill, liveMaxSkill = nil, nil
@@ -2101,6 +2228,15 @@ local function renderRouteTab(result)
   y = y + 26
 
   local timeline = buildUnifiedTimeline(result, liveSkill, liveMaxSkill)
+  -- Strictly ONE highlighted element per view: open alt drawer if open, else the single current actionable row.
+  local firstActionKey = nil
+  for ti = 1, #timeline do
+    if not timeline[ti].done then
+      firstActionKey = timeline[ti].key
+      break
+    end
+  end
+  local activeHighlightKey = state.openAltKey or firstActionKey
   local includeDe = opts.includeDisenchant == true
   local includeVend = opts.includeVendorSellBack ~= false
 
@@ -2110,23 +2246,29 @@ local function renderRouteTab(result)
     if item.kind == "trainer" then
       local act = item.action
       local tr = item.trainer
+      local isHighlighted = (activeHighlightKey == item.key)
       local statTxt, statCol = trainStatus(tr.unlockSkill or act.atSkill, liveSkill or opts.fromSkill, item.done)
-      local isPinned = (state.pinnedMapKey == item.key)
 
       local slat = acquireBoxFrame()
       slat:SetSize(w, 48)
       slat:SetPoint("TOPLEFT", 0, -y)
-      stylePanel(slat, C.bgTrainer, { 0.83, 0.68, 0.30, 0.50 })
+      if isHighlighted then
+        stylePanel(slat, C.bgTrainer, { 0.83, 0.68, 0.30, 0.50 })
+      else
+        stylePanel(slat, C.bgSlat, C.borderSubtle)
+      end
 
       local ic = acquireIconBox()
       ic:SetSize(28, 28)
       ic:SetPoint("LEFT", slat, "LEFT", 9, 0)
-      stylePanel(ic, C.bgWell, C.borderGold)
+      stylePanel(ic, C.bgWell, isHighlighted and C.borderGold or C.borderBronze)
       ic.tex:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
       ic._onEnter = function(self)
         local lines = { tr.name .. " — " .. (tr.zone or "") .. (tr.coords and (" (" .. tr.coords .. ")") or "") }
         if act.plan and act.plan.routeText then
-          lines[#lines + 1] = { "Travel: " .. act.plan.routeText, 0.65, 0.85, 0.98 }
+          lines[#lines + 1] = { act.plan.routeText, 0.65, 0.85, 0.98 }
+        elseif act.plan and act.plan.isSameZone then
+          lines[#lines + 1] = { "You are already in this city.", 0.35, 0.88, 0.45 }
         end
         if tr.travelTip then
           lines[#lines + 1] = { tr.travelTip, 0.35, 0.88, 0.45 }
@@ -2138,14 +2280,14 @@ local function renderRouteTab(result)
       local mapBtn = acquireButton()
       mapBtn:SetHeight(21)
       mapBtn:SetIcon("Interface\\Icons\\INV_Misc_Map_01", 0.95, 0.82, 0.42)
-      mapBtn.label:SetText(isPinned and "Pinned" or "Show on Map")
-      mapBtn:SetVariant(isPinned and "active" or "secondary")
+      mapBtn.label:SetText("Show on Map")
+      mapBtn:SetVariant("secondary")
       local mw = mapBtn:FitWidth(86, 16)
       mapBtn:SetPoint("RIGHT", slat, "RIGHT", -9, 0)
       mapBtn._tipTitle = tr.name
       mapBtn._tipBody = (act.plan and act.plan.routeText) or (tr.zone .. (tr.coords and (" (" .. tr.coords .. ")") or ""))
       mapBtn._onClick = function()
-        pinTrainerAndTrack(item.key, tr, faction)
+        pinTrainerAndTrack(tr, faction)
       end
 
       local textW = w - 52 - mw - 14
@@ -2154,15 +2296,16 @@ local function renderRouteTab(result)
       l1:SetPoint("TOPLEFT", slat, "TOPLEFT", 46, -9)
       l1:SetWidth(textW)
       l1:SetWordWrap(false)
+      local titleHex = isHighlighted and "|cfff3c83a" or (item.done and "|cff9e988e" or "|cffebe3d3")
       local sHex = string.format("|cff%02x%02x%02x", math.floor(statCol[1] * 255), math.floor(statCol[2] * 255), math.floor(statCol[3] * 255))
-      l1:SetText(string.format("|cfff3c83aTrain %s %s|r %s· %s|r", act.tierLabel, act.profName, sHex, statTxt))
+      l1:SetText(string.format("%sTrain %s %s|r %s· %s|r", titleHex, act.tierLabel, act.profName, sHex, statTxt))
 
       local l2 = acquireText()
       setFontSize(l2, 10.5)
       l2:SetPoint("TOPLEFT", slat, "TOPLEFT", 46, -26)
       l2:SetWidth(textW)
       l2:SetWordWrap(false)
-      l2:SetTextColor(0.722, 0.682, 0.612)
+      l2:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
       local cStr = (tr.coords and tr.coords ~= "") and (" (" .. tr.coords .. ")") or ""
       l2:SetText(string.format("%s · %s%s", tr.name or "Trainer", tr.zone or "", cStr))
 
@@ -2171,7 +2314,7 @@ local function renderRouteTab(result)
     elseif item.kind == "learn" then
       local st = item.step
       local tr = item.trainer
-      local isPinned = (state.pinnedMapKey == item.key)
+      local isHighlighted = (activeHighlightKey == item.key)
       local statTxt, statCol
       if item.isBuy then
         statTxt = (st.sourceType == "vendor_pattern") and "Vendor pattern" or "Buy on AH"
@@ -2183,12 +2326,16 @@ local function renderRouteTab(result)
       local slat = acquireBoxFrame()
       slat:SetSize(w, 42)
       slat:SetPoint("TOPLEFT", 0, -y)
-      stylePanel(slat, C.bgLearn, { 0.66, 0.57, 0.40, 0.32 })
+      if isHighlighted then
+        stylePanel(slat, C.bgTrainer, { 0.83, 0.68, 0.30, 0.50 })
+      else
+        stylePanel(slat, C.bgSlat, C.borderSubtle)
+      end
 
       local ic = acquireIconBox()
       ic:SetSize(24, 24)
       ic:SetPoint("LEFT", slat, "LEFT", 10, 0)
-      stylePanel(ic, C.bgWell, C.borderBronze)
+      stylePanel(ic, C.bgWell, isHighlighted and C.borderGold or C.borderBronze)
       ic.tex:SetTexture("Interface\\Icons\\INV_Misc_Note_01")
       ic._onEnter = nil
       ic._onClick = nil
@@ -2198,14 +2345,14 @@ local function renderRouteTab(result)
         local mapBtn = acquireButton()
         mapBtn:SetHeight(20)
         mapBtn:SetIcon("Interface\\Icons\\INV_Misc_Map_01", 0.95, 0.82, 0.42)
-        mapBtn.label:SetText(isPinned and "Pinned" or "Show on Map")
-        mapBtn:SetVariant(isPinned and "active" or "secondary")
+        mapBtn.label:SetText("Show on Map")
+        mapBtn:SetVariant("secondary")
         local mw = mapBtn:FitWidth(86, 16)
         mapBtn:SetPoint("RIGHT", slat, "RIGHT", -9, 0)
         mapBtn._tipTitle = tr.name
         mapBtn._tipBody = tr.zone .. " (" .. tr.coords .. ")"
         mapBtn._onClick = function()
-          pinTrainerAndTrack(item.key, tr, faction)
+          pinTrainerAndTrack(tr, faction)
         end
         rightSpace = mw + 16
       end
@@ -2216,8 +2363,9 @@ local function renderRouteTab(result)
       l1:SetPoint("TOPLEFT", slat, "TOPLEFT", 42, -7)
       l1:SetWidth(textW)
       l1:SetWordWrap(false)
+      local titleHex = isHighlighted and "|cfff3c83a" or "|cffdfd7c8"
       local sHex = string.format("|cff%02x%02x%02x", math.floor(statCol[1] * 255), math.floor(statCol[2] * 255), math.floor(statCol[3] * 255))
-      l1:SetText(string.format("|cffede2c6%s %s|r %s· %s|r", item.isBuy and "Buy" or "Learn", st.recipeName, sHex, statTxt))
+      l1:SetText(string.format("%s%s %s|r %s· %s|r", titleHex, item.isBuy and "Buy" or "Learn", st.recipeName, sHex, statTxt))
 
       local l2 = acquireText()
       setFontSize(l2, 10)
@@ -2244,6 +2392,7 @@ local function renderRouteTab(result)
       local alts = st.alternatives
       local hasAlts = (type(alts) == "table" and #alts >= 1)
       local altOpen = hasAlts and (state.openAltKey == item.key)
+      local isHighlighted = (activeHighlightKey == item.key)
 
       local surplus = st.surplusUnits or 0
       local vendorUnit = st.resultSellPrice or 0
@@ -2262,7 +2411,7 @@ local function renderRouteTab(result)
       local slat = acquireBoxFrame()
       slat:SetSize(w, slatH)
       slat:SetPoint("TOPLEFT", 0, -y)
-      stylePanel(slat, altOpen and C.bgActive or C.bgSlat, altOpen and { 0.80, 0.635, 0.29, 0.55 } or C.borderSubtle)
+      stylePanel(slat, isHighlighted and C.bgActive or C.bgSlat, isHighlighted and { 0.80, 0.635, 0.29, 0.55 } or C.borderSubtle)
 
       -- Left icon
       local ic = acquireIconBox()
@@ -2515,7 +2664,7 @@ local function renderShoppingTab(result)
   local opts = result.options
   local savedOpts = getOpts() or {}
   local w = WELL_CONTENT_W
-  local y = renderInlineBanners(2, false)
+  local y = renderInlineBanners(2)
   local profSlug = opts.profession or "tailoring"
   local faction = opts.faction or (ns.PlayerSync and ns.PlayerSync.GetPlayerFaction()) or "alliance"
   local liveSkill, liveMaxSkill = nil, nil
@@ -2930,7 +3079,6 @@ local function renderShoppingTab(result)
       local tr = rr.trainer
       local act = rr.action
       local statTxt, statCol = trainStatus(tr.unlockSkill or act.atSkill, liveSkill or opts.fromSkill, rr.done)
-      local isPinned = (state.pinnedMapKey == rr.key)
 
       local row = acquireBoxFrame(3)
       row:SetSize(w - 26, 38)
@@ -2940,7 +3088,7 @@ local function renderShoppingTab(result)
       local ic = acquireIconBox()
       ic:SetSize(22, 22)
       ic:SetPoint("LEFT", row, "LEFT", 7, 0)
-      stylePanel(ic, C.bgWell, C.borderGold)
+      stylePanel(ic, C.bgWell, C.borderBronze)
       ic.tex:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
       ic._onEnter = nil
       ic._onClick = nil
@@ -2948,14 +3096,14 @@ local function renderShoppingTab(result)
       local mBtn = acquireButton()
       mBtn:SetHeight(20)
       mBtn:SetIcon("Interface\\Icons\\INV_Misc_Map_01", 0.95, 0.82, 0.42)
-      mBtn.label:SetText(isPinned and "Pinned" or "Map")
-      mBtn:SetVariant(isPinned and "active" or "secondary")
+      mBtn.label:SetText("Map")
+      mBtn:SetVariant("secondary")
       local mw = mBtn:FitWidth(54, 14)
       mBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0)
       mBtn._tipTitle = tr.name
       mBtn._tipBody = (act.plan and act.plan.routeText) or (tr.zone or "")
       mBtn._onClick = function()
-        pinTrainerAndTrack(rr.key, tr, faction)
+        pinTrainerAndTrack(tr, faction)
       end
 
       local sHex = string.format("|cff%02x%02x%02x", math.floor(statCol[1] * 255), math.floor(statCol[2] * 255), math.floor(statCol[3] * 255))
@@ -2964,7 +3112,7 @@ local function renderShoppingTab(result)
       rl1:SetPoint("TOPLEFT", row, "TOPLEFT", 36, -5)
       rl1:SetWidth(w - 26 - 44 - mw)
       rl1:SetWordWrap(false)
-      rl1:SetText(string.format("|cfff3c83aTrain %s|r %s· %s|r", act.tierLabel, sHex, statTxt))
+      rl1:SetText(string.format("|cffebe3d3Train %s|r %s· %s|r", act.tierLabel, sHex, statTxt))
 
       local rl2 = acquireText()
       setFontSize(rl2, 10)
@@ -2987,19 +3135,17 @@ local function renderShoppingTab(result)
     recHdr:SetText("Recipes at |cffebe3d3" .. (primaryTr and primaryTr.name or "City Trainer") .. "|r")
 
     if primaryTr then
-      local trPinKey = "shop_primary_trainer"
-      local isTrPin = (state.pinnedMapKey == trPinKey)
       local tpBtn = acquireButton()
       tpBtn:SetHeight(20)
       tpBtn:SetIcon("Interface\\Icons\\INV_Misc_Map_01", 0.95, 0.82, 0.42)
-      tpBtn.label:SetText(isTrPin and "Pinned" or "Show on Map")
-      tpBtn:SetVariant(isTrPin and "active" or "secondary")
+      tpBtn.label:SetText("Show on Map")
+      tpBtn:SetVariant("secondary")
       tpBtn:FitWidth(84, 14)
       tpBtn:SetPoint("TOPRIGHT", vSec, "TOPRIGHT", -12, -vY + 3)
       tpBtn._tipTitle = primaryTr.name
       tpBtn._tipBody = (primaryTr.zone or "") .. (primaryTr.coords and (" (" .. primaryTr.coords .. ")") or "")
       tpBtn._onClick = function()
-        pinTrainerAndTrack(trPinKey, primaryTr, faction)
+        pinTrainerAndTrack(primaryTr, faction)
       end
     end
     vY = vY + 24
@@ -3076,7 +3222,7 @@ end
 local function renderGuideTab(result)
   local opts = result.options
   local w = WELL_CONTENT_W
-  local y = renderInlineBanners(2, true)
+  local y = renderInlineBanners(2)
   local profSlug = opts.profession or "tailoring"
   local profName = getProfName(profSlug)
   local faction = opts.faction or (ns.PlayerSync and ns.PlayerSync.GetPlayerFaction()) or "alliance"
@@ -3165,20 +3311,12 @@ local function renderGuideTab(result)
     end
 
     if not isOpen then
-      -- Folded single-line accordion row (click to peek inline!)
+      -- Folded single-line accordion row (strictly calm neutral dark — ONLY the open card highlights!)
       local row = acquireClickableRow()
       row:SetSize(w, 34)
       row:SetPoint("TOPLEFT", 0, -y)
-      if item.kind == "trainer" and not isDone then
-        row._baseBg = { 0.145, 0.105, 0.055, 0.72 }
-        row._baseBd = { 0.83, 0.68, 0.30, 0.35 }
-      elseif item.kind == "learn" and not isDone then
-        row._baseBg = { 0.11, 0.085, 0.058, 0.68 }
-        row._baseBd = { 0.60, 0.53, 0.40, 0.28 }
-      else
-        row._baseBg = isDone and C.bgFolded or { 0.082, 0.063, 0.047, 0.72 }
-        row._baseBd = C.borderDim
-      end
+      row._baseBg = isDone and C.bgFolded or { 0.082, 0.063, 0.047, 0.72 }
+      row._baseBd = C.borderDim
       row._hoverBg = C.bgHover
       row._hoverBd = C.borderBronze
       row:SetAlpha(1)
@@ -3196,21 +3334,21 @@ local function renderGuideTab(result)
 
       local leftStr, rightStr, rightCol
       if item.kind == "trainer" then
-        stylePanel(ic, C.bgWell, C.borderGold)
+        stylePanel(ic, C.bgWell, C.borderBronze)
         ic.tex:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
         local act = item.action
         local stT, stC = trainStatus(item.trainer.unlockSkill or act.atSkill, liveSkill or opts.fromSkill, isDone)
-        leftStr = (isDone and "|cff9e988e" or "|cfff3c83a") .. "Train " .. act.tierLabel .. " " .. act.profName .. "|r"
+        leftStr = (isDone and "|cff9e988e" or "|cffdfd7c8") .. "Train " .. act.tierLabel .. " " .. act.profName .. "|r"
         rightStr = isDone and "Done" or stT
-        rightCol = isDone and C.textGreen or stC
+        rightCol = isDone and C.textGreen or C.textMute
       elseif item.kind == "learn" then
         stylePanel(ic, C.bgWell, C.borderBronze)
         ic.tex:SetTexture("Interface\\Icons\\INV_Misc_Note_01")
         local st = item.step
         local stT, stC = trainStatus(st.recipeMinSkill or st.fromSkill, liveSkill or opts.fromSkill, isDone)
-        leftStr = (isDone and "|cff9e988e" or "|cffede2c6") .. (item.isBuy and "Buy " or "Learn ") .. st.recipeName .. "|r"
+        leftStr = (isDone and "|cff9e988e" or "|cffdfd7c8") .. (item.isBuy and "Buy " or "Learn ") .. st.recipeName .. "|r"
         rightStr = isDone and "Done" or (item.isBuy and (st.sourceType == "vendor_pattern" and "Vendor" or "Buy on AH") or stT)
-        rightCol = isDone and C.textGreen or (item.isBuy and C.textGold or stC)
+        rightCol = isDone and C.textGreen or C.textMute
       else
         local st = item.step
         local q = getRecipeQuality(profSlug, st.recipeId)
@@ -3250,9 +3388,13 @@ local function renderGuideTab(result)
       local act = item.action
       local tr = item.trainer
       local statTxt, statCol = trainStatus(tr.unlockSkill or act.atSkill, liveSkill or opts.fromSkill, isDone)
-      local isPinned = (state.pinnedMapKey == item.key)
-      local hasRoute = act.plan and act.plan.routeText and act.plan.routeText ~= ""
-      local cardH = hasRoute and 144 or 126
+      local routeLine = (act.plan and not act.plan.isSameZone and act.plan.routeText and act.plan.routeText ~= "") and act.plan.routeText or nil
+      local routeH = 0
+      if routeLine then
+        local approxLines = math.max(1, math.ceil(#routeLine / 64))
+        routeH = approxLines * 14 + 8
+      end
+      local cardH = 122 + routeH
 
       local card = acquireBoxFrame()
       card:SetSize(w, cardH)
@@ -3265,12 +3407,14 @@ local function renderGuideTab(result)
       hdr:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -12)
       hdr:SetText(isCurrent and "Now · Train Rank" or "Upcoming · Train Rank")
 
-      local stFs = acquireText()
-      setFontSize(stFs, 11)
-      stFs:SetJustifyH("RIGHT")
-      stFs:SetTextColor(statCol[1], statCol[2], statCol[3])
-      stFs:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, -13)
-      stFs:SetText(statTxt)
+      if (not isCurrent) or statTxt ~= "Can train now" then
+        local stFs = acquireText()
+        setFontSize(stFs, 11)
+        stFs:SetJustifyH("RIGHT")
+        stFs:SetTextColor(statCol[1], statCol[2], statCol[3])
+        stFs:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, -13)
+        stFs:SetText(statTxt)
+      end
 
       local ic = acquireIconBox()
       ic:SetSize(34, 34)
@@ -3297,14 +3441,15 @@ local function renderGuideTab(result)
       local cStr = (tr.coords and tr.coords ~= "") and (" (" .. tr.coords .. ")") or ""
       loc:SetText(string.format("Visit |cffffffff%s|r in %s%s", tr.name, tr.zone or "", cStr))
 
-      if hasRoute then
+      if routeLine then
         local rt = acquireText()
         setFontSize(rt, 10.5)
-        rt:SetTextColor(0.65, 0.85, 0.98)
-        rt:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -78)
+        rt:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
+        rt:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -76)
         rt:SetWidth(w - 28)
-        rt:SetWordWrap(false)
-        rt:SetText("Route: " .. act.plan.routeText)
+        rt:SetWordWrap(true)
+        rt:SetJustifyH("LEFT")
+        rt:SetText(routeLine)
       end
 
       local rightAnchor = nil
@@ -3333,8 +3478,8 @@ local function renderGuideTab(result)
       local mapBtn = acquireButton()
       mapBtn:SetHeight(25)
       mapBtn:SetIcon("Interface\\Icons\\INV_Misc_Map_01", 0.95, 0.82, 0.42)
-      mapBtn.label:SetText(isPinned and "Pinned on Map" or "Show on Map")
-      mapBtn:SetVariant(isPinned and "active" or "secondary")
+      mapBtn.label:SetText("Show on Map")
+      mapBtn:SetVariant("secondary")
       mapBtn:FitWidth(104, 18)
       if rightAnchor then
         mapBtn:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
@@ -3342,9 +3487,9 @@ local function renderGuideTab(result)
         mapBtn:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -14, 12)
       end
       mapBtn._tipTitle = tr.name
-      mapBtn._tipBody = (act.plan and act.plan.routeText) or (tr.zone or "")
+      mapBtn._tipBody = routeLine or (tr.zone or "")
       mapBtn._onClick = function()
-        pinTrainerAndTrack(item.key, tr, faction)
+        pinTrainerAndTrack(tr, faction)
       end
 
       y = y + cardH + 8
@@ -3353,7 +3498,6 @@ local function renderGuideTab(result)
       -- EXPANDED: Learn / Buy Recipe Card
       local st = item.step
       local tr = item.trainer
-      local isPinned = (state.pinnedMapKey == item.key)
       local statTxt, statCol
       if item.isBuy then
         statTxt = (st.sourceType == "vendor_pattern") and "Buy from vendor" or "Buy on AH"
@@ -3365,7 +3509,7 @@ local function renderGuideTab(result)
       local card = acquireBoxFrame()
       card:SetSize(w, 124)
       card:SetPoint("TOPLEFT", 0, -y)
-      stylePanel(card, C.bgLearn, { 0.80, 0.635, 0.29, 0.50 })
+      stylePanel(card, C.bgTrainer, { 0.91, 0.76, 0.22, 0.62 })
 
       local hdr = acquireText()
       setFontSize(hdr, 12.5)
@@ -3373,12 +3517,14 @@ local function renderGuideTab(result)
       hdr:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -12)
       hdr:SetText((isCurrent and "Now · " or "Upcoming · ") .. (item.isBuy and "Buy Recipe" or "Learn Recipe"))
 
-      local stFs = acquireText()
-      setFontSize(stFs, 11)
-      stFs:SetJustifyH("RIGHT")
-      stFs:SetTextColor(statCol[1], statCol[2], statCol[3])
-      stFs:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, -13)
-      stFs:SetText(statTxt)
+      if (not isCurrent) or item.isBuy or statTxt ~= "Can train now" then
+        local stFs = acquireText()
+        setFontSize(stFs, 11)
+        stFs:SetJustifyH("RIGHT")
+        stFs:SetTextColor(statCol[1], statCol[2], statCol[3])
+        stFs:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, -13)
+        stFs:SetText(statTxt)
+      end
 
       local ic = acquireIconBox()
       ic:SetSize(34, 34)
@@ -3437,13 +3583,13 @@ local function renderGuideTab(result)
       secBtn:SetHeight(25)
       if tr and tr.coords and tr.coords ~= "" then
         secBtn:SetIcon("Interface\\Icons\\INV_Misc_Map_01", 0.95, 0.82, 0.42)
-        secBtn.label:SetText(isPinned and "Pinned on Map" or "Show on Map")
-        secBtn:SetVariant(isPinned and "active" or "secondary")
+        secBtn.label:SetText("Show on Map")
+        secBtn:SetVariant("secondary")
         secBtn:FitWidth(104, 18)
         secBtn._tipTitle = tr.name
         secBtn._tipBody = tr.zone .. " (" .. tr.coords .. ")"
         secBtn._onClick = function()
-          pinTrainerAndTrack(item.key, tr, faction)
+          pinTrainerAndTrack(tr, faction)
         end
       else
         secBtn:SetIcon(nil)
@@ -3796,7 +3942,8 @@ end
 -- SIDE TAB VISUAL REFRESH
 ----------------------------------------------------------------------
 local function updateSideTabs(profSlug)
-  local hasRoute = (ns.DataPackLoaded == true and ns.lastResult ~= nil)
+  local hasPack = (ns.DataPackLoaded == true and ns.lastResult ~= nil)
+  local unlocked = isSetupUnlocked()
   local craftIcon = getProfIcon(profSlug)
 
   for i = 1, #SIDE_TABS do
@@ -3804,30 +3951,35 @@ local function updateSideTabs(profSlug)
     local tab = widgets.sideTabs[def.id]
     if tab then
       local isActive = (state.activeTab == def.id)
-      local isLocked = (def.id ~= "setup") and (not hasRoute)
+      local isLocked = (def.id ~= "setup") and (not unlocked)
       tab._isActive = isActive
       tab._isLocked = isLocked
+      tab._missingPack = (not hasPack)
 
       local tex = def.icon or craftIcon
       tab.icon:SetTexture(tex)
 
+      if tab.SetChecked then
+        pcall(tab.SetChecked, tab, isActive)
+      end
+
       if isActive then
-        stylePanel(tab, C.borderTabAct, C.borderTabAct)
-        stylePanel(tab.well, C.bgTabWell, C.borderGold)
+        if tab.icon.SetDesaturated then pcall(tab.icon.SetDesaturated, tab.icon, false) end
         tab.icon:SetVertexColor(1, 1, 1, 1)
-        if tab.glow then tab.glow:Show() end
+        if tab.flange then tab.flange:SetVertexColor(1, 1, 1, 1) end
+        if tab.checkedTex then tab.checkedTex:Show() end
         tab:SetAlpha(1)
       elseif isLocked then
-        stylePanel(tab, C.borderBronze, C.borderDim)
-        stylePanel(tab.well, C.bgTabWell, C.borderDim)
-        tab.icon:SetVertexColor(0.55, 0.52, 0.48, 1)
-        if tab.glow then tab.glow:Hide() end
-        tab:SetAlpha(0.38)
+        if tab.icon.SetDesaturated then pcall(tab.icon.SetDesaturated, tab.icon, true) end
+        tab.icon:SetVertexColor(0.50, 0.48, 0.45, 1)
+        if tab.flange then tab.flange:SetVertexColor(0.68, 0.65, 0.60, 1) end
+        if tab.checkedTex then tab.checkedTex:Hide() end
+        tab:SetAlpha(0.50)
       else
-        stylePanel(tab, C.borderBronze, C.borderSubtle)
-        stylePanel(tab.well, C.bgTabWell, C.borderDim)
-        tab.icon:SetVertexColor(0.84, 0.81, 0.77, 1)
-        if tab.glow then tab.glow:Hide() end
+        if tab.icon.SetDesaturated then pcall(tab.icon.SetDesaturated, tab.icon, false) end
+        tab.icon:SetVertexColor(0.90, 0.88, 0.84, 1)
+        if tab.flange then tab.flange:SetVertexColor(1, 1, 1, 1) end
+        if tab.checkedTex then tab.checkedTex:Hide() end
         tab:SetAlpha(1)
       end
     end
@@ -4036,59 +4188,67 @@ function UI.Build()
   ep:Hide()
   widgets.emptyPanel = ep
 
-  -- ONLY 4 Native Blizzard Vertical Right-Side Icon Tabs (ZERO bottom tabs!)
+  -- 4 Native Blizzard Right-Side Vertical Tabs (SpellBook-SkillLineTab curved flange!)
   for i = 1, #SIDE_TABS do
     local def = SIDE_TABS[i]
-    local tab = makeBox("Button", "ForeverCraftSideTab" .. tostring(i), f)
-    tab:SetSize(42, 42)
-    tab:SetPoint("TOPLEFT", f, "TOPRIGHT", -2, -(42 + (i - 1) * 46))
+    local tab = CreateFrame("CheckButton", "ForeverCraftSideTab" .. tostring(i), f)
+    tab:SetSize(32, 32)
+    tab:SetPoint("TOPLEFT", f, "TOPRIGHT", 0, -(44 + (i - 1) * 50))
     tab:RegisterForClicks("LeftButtonUp")
-    stylePanel(tab, C.borderBronze, C.borderSubtle)
 
-    local tWell = makeBox("Frame", nil, tab)
-    tWell:SetPoint("TOPLEFT", 2, -2)
-    tWell:SetPoint("BOTTOMRIGHT", -2, 2)
-    stylePanel(tWell, C.bgTabWell, C.borderDim)
-    tab.well = tWell
+    -- Blizzard's native curved dark wood/iron protruding flange texture
+    local flange = tab:CreateTexture(nil, "BACKGROUND")
+    flange:SetSize(64, 64)
+    flange:SetPoint("TOPLEFT", tab, "TOPLEFT", -3, 11)
+    flange:SetTexture("Interface\\SpellBook\\SpellBook-SkillLineTab")
+    tab.flange = flange
 
-    local icon = tWell:CreateTexture(nil, "ARTWORK")
-    icon:SetPoint("TOPLEFT", 2, -2)
-    icon:SetPoint("BOTTOMRIGHT", -2, 2)
+    -- Centered 32x32 tab icon inside the flange
+    local icon = tab:CreateTexture(nil, "ARTWORK")
+    icon:SetAllPoints(tab)
     icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     icon:SetTexture(def.icon or "Interface\\Icons\\Trade_BlackSmithing")
     tab.icon = icon
 
-    local glow = tab:CreateTexture(nil, "OVERLAY")
-    glow:SetPoint("TOPLEFT", -4, 4)
-    glow:SetPoint("BOTTOMRIGHT", 4, -4)
-    glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
-    glow:SetBlendMode("ADD")
-    glow:SetVertexColor(C.borderTabAct[1], C.borderTabAct[2], C.borderTabAct[3], 0.72)
-    glow:Hide()
-    tab.glow = glow
+    -- Native Blizzard subtle gold checked & hover glow
+    local checked = tab:CreateTexture(nil, "OVERLAY")
+    checked:SetAllPoints(tab)
+    checked:SetTexture("Interface\\Buttons\\CheckButtonHilight")
+    checked:SetBlendMode("ADD")
+    checked:Hide()
+    tab.checkedTex = checked
+
+    local hilight = tab:CreateTexture(nil, "HIGHLIGHT")
+    hilight:SetAllPoints(tab)
+    hilight:SetTexture("Interface\\Buttons\\ButtonHilight-Square")
+    hilight:SetBlendMode("ADD")
+    tab.hilightTex = hilight
 
     tab:SetScript("OnEnter", function(self)
       if not self._isLocked and not self._isActive then
         self.icon:SetVertexColor(1, 1, 1, 1)
-        stylePanel(self, C.borderGold, C.borderGold)
       end
       local lines = { def.sub }
       if self._isLocked then
-        lines[#lines + 1] = { "Load ForeverCraft_Data and /reload to use this tab.", 1.0, 0.42, 0.37 }
+        if self._missingPack then
+          lines[#lines + 1] = { "Load ForeverCraft_Data and /reload to use this tab.", 1.0, 0.42, 0.37 }
+        else
+          lines[#lines + 1] = { "Complete Setup & scan Auction House (or continue with bundled prices) first.", 0.95, 0.78, 0.36 }
+        end
       end
       setTooltip(self, def.title, lines, "ANCHOR_RIGHT")
     end)
 
     tab:SetScript("OnLeave", function(self)
       if not self._isLocked and not self._isActive then
-        self.icon:SetVertexColor(0.84, 0.81, 0.77, 1)
-        stylePanel(self, C.borderBronze, C.borderSubtle)
+        self.icon:SetVertexColor(0.90, 0.88, 0.84, 1)
       end
       if GameTooltip then GameTooltip:Hide() end
     end)
 
     tab:SetScript("OnClick", function(self)
       if self._isLocked then
+        if self.SetChecked then pcall(self.SetChecked, self, false) end
         return
       end
       UI.SetTab(def.id)
@@ -4106,6 +4266,9 @@ end
 ----------------------------------------------------------------------
 function UI.SetTab(tabId)
   if tabId ~= "setup" and tabId ~= "route" and tabId ~= "shopping" and tabId ~= "guide" then
+    return
+  end
+  if tabId ~= "setup" and not isSetupUnlocked() then
     return
   end
   closeProfMenu()
@@ -4168,6 +4331,7 @@ function UI.Render(result)
   if state.wasScanning and not isScanningNow then
     state.wasScanning = false
     if state.activeTab == "setup" and state.setupStage == 4 then
+      unlockSetupTabs()
       state.setupStage = 5
     end
   end
@@ -4241,12 +4405,14 @@ local function initFirstOpenState()
     state.setupStage = (ForeverCraftCharDB and ForeverCraftCharDB.v2SetupDone) and 5 or (hasMats and 2 or 3)
   elseif ForeverCraftCharDB and ForeverCraftCharDB.v2SetupDone then
     state.profChosen = true
+    state.setupUnlocked = true
     state.setupStage = 5
     if ForeverCraftCharDB.lastTab then
       state.activeTab = ForeverCraftCharDB.lastTab
     end
   else
     state.profChosen = false
+    state.setupUnlocked = false
     state.setupStage = 1
     state.activeTab = "setup"
   end

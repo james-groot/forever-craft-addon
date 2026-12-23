@@ -45,23 +45,26 @@ function MinimapButton.Init()
   button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
   button:Show()
 
-  -- Dark warm soot circular backdrop matching ForeverCraft's WoW: Forever chrome
+  -- Clean circular addon icon (matches ForeverCraft.toc IconTexture & window medallion)
   local bg = button:CreateTexture(nil, "BACKGROUND")
   bg:SetSize(21, 21)
   bg:SetPoint("CENTER", 0, 0)
   bg:SetColorTexture(0.085, 0.063, 0.047, 0.96)
 
-  -- Subtle warm bronze inner medallion tint
-  local inner = button:CreateTexture(nil, "ARTWORK")
-  inner:SetSize(20, 20)
-  inner:SetPoint("CENTER", 0, 0)
-  inner:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask")
-  inner:SetVertexColor(0.145, 0.102, 0.067, 0.95)
-
-  -- Golden "FC" emblem text
-  local label = button:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  label:SetPoint("CENTER", 0, 0)
-  label:SetText("|cfff2c95cFC|r")
+  local icon = button:CreateTexture(nil, "ARTWORK")
+  icon:SetSize(20, 20)
+  icon:SetPoint("CENTER", 0, 0)
+  icon:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
+  icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  if button.CreateMaskTexture and icon.AddMaskTexture then
+    local okMask, mask = pcall(button.CreateMaskTexture, button)
+    if okMask and mask then
+      mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask")
+      mask:SetSize(21, 21)
+      mask:SetPoint("CENTER", 0, 0)
+      pcall(icon.AddMaskTexture, icon, mask)
+    end
+  end
 
   -- Native WoW minimap ring border
   local border = button:CreateTexture(nil, "OVERLAY")

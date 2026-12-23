@@ -1017,7 +1017,7 @@ function CraftCompanion.Refresh(result)
         if ns.Waypoints then
           local fac = ns.PlayerSync and ns.PlayerSync.GetPlayerFaction() or "alliance"
           local plan = ns.Waypoints.BuildTrainerPlan(pinTrainer, fac)
-          miniFrame.pinBtn._tooltip = plan and ("Pin " .. pinTrainer.name .. "\n" .. plan.routeText .. "\n(Shift-click for boat/zeppelin hub)") or "Pin trainer"
+          miniFrame.pinBtn._tooltip = plan and ("Pin " .. pinTrainer.name .. (plan.routeText and ("\n" .. plan.routeText) or ("\n" .. (pinTrainer.zone or ""))) .. (plan.transitHub and "\n(Shift-click for boat or zeppelin hub)" or "")) or "Pin trainer"
         end
       else
         miniFrame.pinBtn:Hide()
@@ -1152,7 +1152,7 @@ function CraftCompanion.Refresh(result)
         if bar.secureStopBtn then bar.secureStopBtn:Hide() end
       end
     elseif curAct and curAct.kind == "trainer" and curAct.plan then
-      bar.botTxt:SetText("|cff7dd3fcTravel:|r " .. curAct.plan.routeText)
+      bar.botTxt:SetText(curAct.plan.routeText or (curAct.trainer and ((curAct.trainer.zone or "") .. (curAct.trainer.coords and (" (" .. curAct.trainer.coords .. ")") or "")) or "You are already in this city."))
       bar.rescueBtn:Hide()
       if bar.secureStopBtn then bar.secureStopBtn:Hide() end
     elseif nextAct and nextAct.kind == "trainer" then

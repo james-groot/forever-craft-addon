@@ -45,18 +45,18 @@ function MinimapButton.Init()
   button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
   button:Show()
 
-  -- Dark circular backdrop matching Forever Craft's obsidian palette
+  -- Dark warm soot circular backdrop matching ForeverCraft's WoW: Forever chrome
   local bg = button:CreateTexture(nil, "BACKGROUND")
   bg:SetSize(21, 21)
   bg:SetPoint("CENTER", 0, 0)
-  bg:SetColorTexture(0.067, 0.082, 0.118, 0.96)
+  bg:SetColorTexture(0.085, 0.063, 0.047, 0.96)
 
-  -- Subtle inner gold ring accent
+  -- Subtle warm bronze inner medallion tint
   local inner = button:CreateTexture(nil, "ARTWORK")
   inner:SetSize(20, 20)
   inner:SetPoint("CENTER", 0, 0)
   inner:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask")
-  inner:SetVertexColor(0.11, 0.13, 0.19, 0.95)
+  inner:SetVertexColor(0.145, 0.102, 0.067, 0.95)
 
   -- Golden "FC" emblem text
   local label = button:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")

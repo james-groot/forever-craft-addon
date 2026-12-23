@@ -3953,19 +3953,19 @@ local function updateSideTabs(profSlug)
       if isActive then
         if tab.icon.SetDesaturated then pcall(tab.icon.SetDesaturated, tab.icon, false) end
         tab.icon:SetVertexColor(1, 1, 1, 1)
-        if tab.flange then tab.flange:SetVertexColor(1, 1, 1, 1) end
+        if tab.flange then tab.flange:SetVertexColor(1.0, 0.88, 0.54, 1) end
         if tab.checkedTex then tab.checkedTex:Show() end
         tab:SetAlpha(1)
       elseif isLocked then
         if tab.icon.SetDesaturated then pcall(tab.icon.SetDesaturated, tab.icon, true) end
         tab.icon:SetVertexColor(0.50, 0.48, 0.45, 1)
-        if tab.flange then tab.flange:SetVertexColor(0.68, 0.65, 0.60, 1) end
+        if tab.flange then tab.flange:SetVertexColor(0.68, 0.56, 0.40, 1) end
         if tab.checkedTex then tab.checkedTex:Hide() end
-        tab:SetAlpha(0.50)
+        tab:SetAlpha(0.52)
       else
         if tab.icon.SetDesaturated then pcall(tab.icon.SetDesaturated, tab.icon, false) end
-        tab.icon:SetVertexColor(0.90, 0.88, 0.84, 1)
-        if tab.flange then tab.flange:SetVertexColor(1, 1, 1, 1) end
+        tab.icon:SetVertexColor(0.92, 0.90, 0.86, 1)
+        if tab.flange then tab.flange:SetVertexColor(1.0, 0.82, 0.56, 1) end
         if tab.checkedTex then tab.checkedTex:Hide() end
         tab:SetAlpha(1)
       end
@@ -4198,33 +4198,36 @@ function UI.Build()
   ep:Hide()
   widgets.emptyPanel = ep
 
-  -- 4 Native Blizzard Right-Side Vertical Tabs (SpellBook-SkillLineTab curved flange!)
+  -- 4 Native Blizzard Right-Side Vertical Tabs (pixel-matched to WoW: Forever Professions side tabs!)
   for i = 1, #SIDE_TABS do
     local def = SIDE_TABS[i]
     local tab = CreateFrame("CheckButton", "ForeverCraftSideTab" .. tostring(i), f)
-    tab:SetSize(32, 32)
-    tab:SetPoint("TOPLEFT", f, "TOPRIGHT", 0, -(44 + (i - 1) * 50))
+    tab:SetSize(44, 44)
+    tab:SetPoint("TOPLEFT", f, "TOPRIGHT", 3, -(63 + (i - 1) * 58))
     tab:RegisterForClicks("LeftButtonUp")
 
-    -- Blizzard's native curved dark wood/iron protruding flange texture
+    -- Scaled bronze-tinted chamfered flange matching Professions (54x53 outer bevel, ~4.5u gap)
     local flange = tab:CreateTexture(nil, "BACKGROUND")
-    flange:SetSize(64, 64)
-    flange:SetPoint("TOPLEFT", tab, "TOPLEFT", -3, 11)
+    flange:SetSize(86, 82)
+    flange:SetPoint("TOPLEFT", tab, "TOPLEFT", -4, 10)
     flange:SetTexture("Interface\\SpellBook\\SpellBook-SkillLineTab")
+    flange:SetVertexColor(1.0, 0.82, 0.56, 1)
     tab.flange = flange
 
-    -- Centered 32x32 tab icon inside the flange
+    -- Centered 44x44 tab icon inside the bronze flange
     local icon = tab:CreateTexture(nil, "ARTWORK")
     icon:SetAllPoints(tab)
-    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    icon:SetTexCoord(0.06, 0.94, 0.06, 0.94)
     icon:SetTexture(def.icon or "Interface\\Icons\\Trade_BlackSmithing")
     tab.icon = icon
 
-    -- Native Blizzard subtle gold checked & hover glow
+    -- Crisp gold perimeter glow on active tab (keeps icon artwork sharp, no washed-out fill!)
     local checked = tab:CreateTexture(nil, "OVERLAY")
-    checked:SetAllPoints(tab)
-    checked:SetTexture("Interface\\Buttons\\CheckButtonHilight")
+    checked:SetSize(76, 76)
+    checked:SetPoint("CENTER", tab, "CENTER", 0, 0)
+    checked:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
     checked:SetBlendMode("ADD")
+    checked:SetVertexColor(1.0, 0.88, 0.28, 0.92)
     checked:Hide()
     tab.checkedTex = checked
 

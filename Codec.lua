@@ -9,18 +9,46 @@ ns.Codec = Codec
 local VALID_GREEN = { none = true, light = true, full = true }
 local VALID_RISK = { expected = true, safe = true, worst = true }
 local VALID_TIME = { [0] = true, [30] = true, [60] = true, [120] = true }
-local VALID_DE_RISK = { expected = true, safe = true }
+local VALID_DE_RISK = { expected = true, safe = true, unlucky = true }
+local MAX_PINNED_SEGMENTS = 50
+local huge = math.huge
+
+local function isFinite(n)
+  return type(n) == "number" and n == n and n ~= huge and n ~= -huge
+end
 
 local function normalizeTimeValue(raw)
   local n = tonumber(raw)
-  if n and VALID_TIME[n] then
+  if isFinite(n) and VALID_TIME[n] then
     return n
   end
   return 0
 end
 
 local function clampInt(raw, lo, hi)
+  if not isFinite(raw) then
+    return lo
+  end
   return math.max(lo, math.min(hi, math.floor(raw)))
+end
+
+local function splitByColon(str)
+  local out = {}
+  local start = 1
+  local len = #str
+  while true do
+    local pos = str:find(":", start, true)
+    if not pos then
+      out[#out + 1] = str:sub(start)
+      break
+    end
+    out[#out + 1] = str:sub(start, pos - 1)
+    start = pos + 1
+    if start > len + 1 then
+      break
+    end
+  end
+  return out
 end
 
 local function encodePinnedSegments(segs)
@@ -28,15 +56,21 @@ local function encodePinnedSegments(segs)
     return "_"
   end
   local parts = {}
-  for i = 1, #segs do
+  local limit = math.min(#segs, MAX_PINNED_SEGMENTS)
+  for i = 1, limit do
     local s = segs[i]
-    if type(s) == "table" and s.fromSkill and s.toSkill and s.recipeId and s.toSkill > s.fromSkill then
-      parts[#parts + 1] = string.format(
-        "%d-%d-%d",
-        clampInt(s.fromSkill, 1, 299),
-        clampInt(s.toSkill, 2, 300),
-        math.floor(s.recipeId)
-      )
+    if
+      type(s) == "table"
+      and isFinite(s.fromSkill)
+      and isFinite(s.toSkill)
+      and isFinite(s.recipeId)
+    then
+      local f = clampInt(s.fromSkill, 1, 299)
+      local t = clampInt(s.toSkill, 2, 300)
+      local rid = math.floor(s.recipeId)
+      if t > f and rid > 0 then
+        parts[#parts + 1] = string.format("%d-%d-%d", f, t, rid)
+      end
     end
   end
   return #parts > 0 and table.concat(parts, ",") or "_"
@@ -48,13 +82,20 @@ local function decodePinnedSegments(raw)
   end
   local out = {}
   for entry in raw:gmatch("[^,]+") do
+    if #out >= MAX_PINNED_SEGMENTS then
+      break
+    end
     local f, t, rid = entry:match("^(%d+)%-(%d+)%-(%d+)$")
     if f and t and rid then
-      local fromSkill = clampInt(tonumber(f), 1, 299)
-      local toSkill = clampInt(tonumber(t), fromSkill + 1, 300)
-      local recipeId = tonumber(rid)
-      if recipeId and recipeId > 0 then
-        out[#out + 1] = { fromSkill = fromSkill, toSkill = toSkill, recipeId = recipeId }
+      local fNum = tonumber(f)
+      local tNum = tonumber(t)
+      local ridNum = tonumber(rid)
+      if isFinite(fNum) and isFinite(tNum) and isFinite(ridNum) and ridNum > 0 and ridNum <= 100000000 then
+        local fromSkill = clampInt(fNum, 1, 299)
+        local toSkill = clampInt(tNum, 2, 300)
+        if toSkill > fromSkill then
+          out[#out + 1] = { fromSkill = fromSkill, toSkill = toSkill, recipeId = math.floor(ridNum) }
+        end
       end
     end
   end
@@ -62,18 +103,25 @@ local function decodePinnedSegments(raw)
 end
 
 function Codec.EncodeConfig(opts)
+  if type(opts) ~= "table" then
+    opts = {}
+  end
   local timeVal = normalizeTimeValue(opts.timeValueGoldPerHour or 0)
   local deFlag = opts.includeDisenchant == true and 1 or 0
   local deRisk = VALID_DE_RISK[opts.deRisk] and opts.deRisk or "expected"
 
-  local fromSkill = math.max(1, math.min(299, math.floor(opts.fromSkill or 1)))
-  local toSkill = math.max(fromSkill + 1, math.min(300, math.floor(opts.toSkill or 300)))
+  local rawFrom = isFinite(opts.fromSkill) and opts.fromSkill or 1
+  local rawTo = isFinite(opts.toSkill) and opts.toSkill or 300
+  local rawOt = isFinite(opts.workingOvertimeRank) and opts.workingOvertimeRank or 5
+  local fromSkill = math.max(1, math.min(299, math.floor(rawFrom)))
+  local toSkill = math.max(fromSkill + 1, math.min(300, math.floor(rawTo)))
+  local prof = type(opts.profession) == "string" and opts.profession ~= "" and opts.profession or "tailoring"
   local base = string.format(
     "FC1:%s:%d:%d:%d:%d:%d:%s:%s:%d",
-    opts.profession or "tailoring",
+    prof,
     fromSkill,
     toSkill,
-    math.max(0, math.min(5, math.floor(opts.workingOvertimeRank or 5))),
+    math.max(0, math.min(5, math.floor(rawOt))),
     opts.vendorDiscountPct == 20 and 20 or (opts.vendorDiscountPct == 10 and 10 or 0),
     opts.trainerOnly ~= false and 1 or 0,
     VALID_GREEN[opts.greenTolerance] and opts.greenTolerance or "full",
@@ -81,9 +129,9 @@ function Codec.EncodeConfig(opts)
     opts.includeAhResale and 1 or 0
   )
 
-  local hasMaxR = type(opts.maxRecipes) == "number" and opts.maxRecipes >= 1
-  local hasGS = type(opts.goldSpeed) == "number"
-  local hasAfk = type(opts.afkWeight) == "number" and opts.afkWeight > 0
+  local hasMaxR = isFinite(opts.maxRecipes) and opts.maxRecipes >= 1
+  local hasGS = isFinite(opts.goldSpeed)
+  local hasAfk = isFinite(opts.afkWeight) and opts.afkWeight > 0
   local pinsEnc = encodePinnedSegments(opts.pinnedSegments)
   local hasV2 = hasMaxR or hasGS or hasAfk or pinsEnc ~= "_"
 
@@ -105,10 +153,10 @@ function Codec.DecodeConfig(str)
     return nil, "Empty string"
   end
   local trimmed = str:match("^%s*(.-)%s*$")
-  local parts = {}
-  for token in trimmed:gmatch("[^:]+") do
-    parts[#parts + 1] = token
+  if trimmed == "" then
+    return nil, "Empty string"
   end
+  local parts = splitByColon(trimmed)
   if parts[1] ~= "FC1" or #parts < 10 then
     return nil, "Expected a Forever Craft config string starting with FC1:"
   end
@@ -127,7 +175,14 @@ function Codec.DecodeConfig(str)
   local risk = parts[9]
   local resaleFlag = tonumber(parts[10])
 
-  if not fromSkill or not toSkill or not overtime or not vendorDisc then
+  if
+    not isFinite(fromSkill)
+    or not isFinite(toSkill)
+    or not isFinite(overtime)
+    or not isFinite(vendorDisc)
+    or not isFinite(trainerFlag)
+    or not isFinite(resaleFlag)
+  then
     return nil, "Invalid numeric fields in FC1 string"
   end
 
@@ -155,20 +210,20 @@ function Codec.DecodeConfig(str)
 
   if #parts >= 14 then
     local maxRRaw = tonumber(parts[14])
-    if maxRRaw and maxRRaw >= 1 then
+    if isFinite(maxRRaw) and maxRRaw >= 1 then
       cfg.maxRecipes = clampInt(maxRRaw, 1, 100)
     else
       cfg.maxRecipes = nil
     end
-    if parts[15] ~= nil then
+    if parts[15] ~= nil and parts[15] ~= "" then
       local gsRaw = tonumber(parts[15])
-      if gsRaw and gsRaw >= 0 then
+      if isFinite(gsRaw) and gsRaw >= 0 then
         cfg.goldSpeed = clampInt(gsRaw, 0, 100)
       end
     end
-    if parts[16] ~= nil then
+    if parts[16] ~= nil and parts[16] ~= "" then
       local afkRaw = tonumber(parts[16])
-      if afkRaw and afkRaw >= 0 then
+      if isFinite(afkRaw) and afkRaw >= 0 then
         cfg.afkWeight = clampInt(afkRaw, 0, 100)
       end
     end
@@ -182,13 +237,18 @@ function Codec.DecodeConfig(str)
 end
 
 function Codec.FormatTsmString(ahShoppingList)
+  if type(ahShoppingList) ~= "table" then
+    return ""
+  end
   local parts = {}
   for i = 1, #ahShoppingList do
     local item = ahShoppingList[i]
-    local eff = ns.GetEffectiveShoppingItem and ns.GetEffectiveShoppingItem(item) or nil
-    local rem = eff and eff.remaining or (item.toBuy or item.quantity or 0)
-    if rem > 0 then
-      parts[#parts + 1] = item.name .. "/exact"
+    if type(item) == "table" and type(item.name) == "string" and item.name ~= "" then
+      local eff = ns.GetEffectiveShoppingItem and ns.GetEffectiveShoppingItem(item) or nil
+      local rem = eff and eff.remaining or (item.toBuy or item.quantity or 0)
+      if rem > 0 then
+        parts[#parts + 1] = item.name .. "/exact"
+      end
     end
   end
   return table.concat(parts, ";")

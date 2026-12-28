@@ -8,6 +8,58 @@ ns.Waypoints = Waypoints
 
 local CONTINENT_EK = 1415
 local CONTINENT_KAL = 1414
+local lastTomTomUid = nil
+local recipeByIdCache = {}
+local timelineCache = {
+  result = nil,
+  liveSkill = nil,
+  liveMaxSkill = nil,
+  playerMapId = nil,
+  playerContinent = nil,
+  timeline = nil,
+}
+
+local function plainNumber(v)
+  if ns.PlainNumber then
+    return ns.PlainNumber(v)
+  end
+  if type(v) ~= "number" then
+    return nil
+  end
+  if issecretvalue and issecretvalue(v) then
+    return nil
+  end
+  if canaccessvalue and not canaccessvalue(v) then
+    return nil
+  end
+  if v ~= v or v == math.huge or v == -math.huge then
+    return nil
+  end
+  return v
+end
+
+function Waypoints.InvalidateCache()
+  recipeByIdCache = {}
+  timelineCache.result = nil
+  timelineCache.timeline = nil
+end
+
+local function getRecipeByIdMap(profession)
+  local profRecipes = ns.RecipesByProfession and ns.RecipesByProfession[profession] or nil
+  if not profRecipes then
+    return nil
+  end
+  local cached = recipeByIdCache[profession]
+  if cached and cached.source == profRecipes then
+    return cached.byId
+  end
+  local byId = {}
+  for i = 1, #profRecipes do
+    byId[profRecipes[i][1]] = profRecipes[i]
+  end
+  recipeByIdCache[profession] = { source = profRecipes, byId = byId }
+  return byId
+end
 
 local function getZoneRouting()
   return ns.ZONE_ROUTING or {}
@@ -35,8 +87,9 @@ function Waypoints.GetPlayerLocation()
   if not C_Map or not C_Map.GetBestMapForUnit then
     return nil, nil
   end
-  local ok, mapId = pcall(C_Map.GetBestMapForUnit, "player")
-  if not ok or not mapId then
+  local ok, rawMapId = pcall(C_Map.GetBestMapForUnit, "player")
+  local mapId = ok and plainNumber(rawMapId) or nil
+  if not mapId then
     return nil, nil
   end
   local continent = nil
@@ -51,10 +104,11 @@ function Waypoints.GetPlayerLocation()
         break
       end
       local okInfo, info = pcall(C_Map.GetMapInfo, cur)
-      if not okInfo or not info or not info.parentMapID or info.parentMapID == cur or info.parentMapID == 0 then
+      local parentId = (okInfo and type(info) == "table") and plainNumber(info.parentMapID) or nil
+      if not parentId or parentId == cur or parentId == 0 then
         break
       end
-      cur = info.parentMapID
+      cur = parentId
     end
   end
   return mapId, continent
@@ -62,7 +116,7 @@ end
 
 --- Resolve the nearest capital-city trainer for the player's current map/continent.
 --- Priority: exact same mapId -> same continent -> default trainer.
-function Waypoints.ResolveNearestTrainer(trainer)
+function Waypoints.ResolveNearestTrainer(trainer, knownMapId, knownContinent)
   if not trainer then
     return nil
   end
@@ -70,7 +124,13 @@ function Waypoints.ResolveNearestTrainer(trainer)
   if type(alts) ~= "table" or #alts == 0 then
     return trainer
   end
-  local playerMapId, playerContinent = Waypoints.GetPlayerLocation()
+  local playerMapId, playerContinent = knownMapId, knownContinent
+  if playerMapId == nil and playerContinent == nil then
+    playerMapId, playerContinent = Waypoints.GetPlayerLocation()
+  else
+    if playerMapId == false then playerMapId = nil end
+    if playerContinent == false then playerContinent = nil end
+  end
   if not playerMapId and not playerContinent then
     return trainer
   end
@@ -97,6 +157,7 @@ end
 
 --- Open the World Map focused on mapId (guarded against combat lockdown & API variants).
 function Waypoints.OpenMapAt(mapId)
+  mapId = plainNumber(mapId)
   if not mapId then
     return false
   end
@@ -111,8 +172,11 @@ function Waypoints.OpenMapAt(mapId)
     local ok = pcall(OpenWorldMap, mapId)
     opened = ok
   end
-  if not opened and ShowUIPanel and WorldMapFrame then
-    local ok = pcall(ShowUIPanel, WorldMapFrame)
+  if not opened and WorldMapFrame and WorldMapFrame.IsShown and WorldMapFrame:IsShown() then
+    opened = true
+  end
+  if not opened and ToggleWorldMap then
+    local ok = pcall(ToggleWorldMap)
     opened = ok
   end
   if WorldMapFrame and WorldMapFrame.SetMapID then
@@ -123,18 +187,26 @@ end
 
 --- Build a concise, faction-aware travel plan (flight path + boat/zeppelin/tram) to a trainer.
 --- Returns { mapId, x, y, title, routeText, transitHub, isSameZone, isCrossContinent }
-function Waypoints.BuildTrainerPlan(trainer, faction)
+function Waypoints.BuildTrainerPlan(trainer, faction, knownMapId, knownContinent)
   if not trainer then
     return nil
   end
   local ZONE_ROUTING = getZoneRouting()
   local TRANSIT_HUBS = getTransitHubs()
-  local z = ZONE_ROUTING[trainer.zone]
+  local trainerName = tostring(trainer.name or "Trainer")
+  local trainerZone = tostring(trainer.zone or "Unknown")
+  local z = trainer.zone and ZONE_ROUTING[trainer.zone] or nil
   local x, y = parseCoords(trainer.coords, z)
   local fac = (faction == "horde") and "horde" or "alliance"
-  local fp = z and (fac == "horde" and z.fpH or z.fpA) or trainer.zone
+  local fp = (z and (fac == "horde" and z.fpH or z.fpA)) or trainerZone
 
-  local playerMapId, playerContinent = Waypoints.GetPlayerLocation()
+  local playerMapId, playerContinent = knownMapId, knownContinent
+  if playerMapId == nil and playerContinent == nil then
+    playerMapId, playerContinent = Waypoints.GetPlayerLocation()
+  else
+    if playerMapId == false then playerMapId = nil end
+    if playerContinent == false then playerContinent = nil end
+  end
   local targetMapId = z and z.mapId or nil
   local targetContinent = z and z.continent or nil
   local targetRegion = z and z.region or nil
@@ -147,7 +219,7 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
   if isSameZone then
     routeText = nil
   elseif fac == "alliance" and playerMapId == 1453 and targetMapId == 1429 then
-    routeText = "Ride southeast out of Stormwind to " .. trainer.zone .. (trainer.coords and (" (" .. trainer.coords .. ")") or "") .. "."
+    routeText = "Ride southeast out of Stormwind to " .. trainerZone .. (trainer.coords and (" (" .. tostring(trainer.coords) .. ")") or "") .. "."
   elseif fac == "alliance" and playerMapId == 1453 and targetMapId == 1455 and TRANSIT_HUBS.sw_tram then
     transitHub = TRANSIT_HUBS.sw_tram
     routeText = transitHub.short .. "."
@@ -232,16 +304,24 @@ function Waypoints.BuildTrainerPlan(trainer, faction)
       routeText = "If you are in Eastern Kingdoms, " .. (transitHub and transitHub.short or "take the boat to Auberdine") .. ", then fly to " .. fp .. "."
     else
       transitHub = TRANSIT_HUBS.menethil_theramore
-      routeText = "If you are in Eastern Kingdoms, " .. (transitHub and transitHub.short or "take the boat to Theramore") .. "."
+      local base = transitHub and transitHub.short or "take the boat to Theramore"
+      if targetMapId == 1445 then
+        routeText = "If you are in Eastern Kingdoms, " .. base .. "."
+      else
+        routeText = "If you are in Eastern Kingdoms, " .. base .. ", then fly to " .. fp .. "."
+      end
     end
   elseif playerContinent == nil and targetContinent == "ek" and fac == "horde" then
     transitHub = (targetRegion == "south_ek") and TRANSIT_HUBS.org_gromgol or TRANSIT_HUBS.org_undercity
     routeText = "If you are in Kalimdor, " .. (transitHub and transitHub.short or "take the zeppelin to Eastern Kingdoms") .. ", then fly to " .. fp .. "."
   else
-    routeText = "Fly to " .. fp .. ", then head to " .. trainer.zone .. "."
+    routeText = "Fly to " .. fp .. ", then head to " .. trainerZone .. "."
   end
 
-  local title = string.format("%s (%s)", trainer.name, trainer.tier and (trainer.tier:sub(1, 1):upper() .. trainer.tier:sub(2)) or "Trainer")
+  local tierTitle = (type(trainer.tier) == "string" and trainer.tier ~= "")
+    and (trainer.tier:sub(1, 1):upper() .. trainer.tier:sub(2))
+    or "Trainer"
+  local title = string.format("%s (%s)", trainerName, tierTitle)
   return {
     mapId = targetMapId,
     x = x,
@@ -257,11 +337,16 @@ end
 
 --- Drop a live waypoint pin on Blizzard's native map + SuperTrack arrow (and TomTom if installed).
 function Waypoints.SetPin(mapId, x, y, title)
+  mapId = plainNumber(mapId)
+  x = plainNumber(x)
+  y = plainNumber(y)
   if not mapId or not x or not y then
     return false
   end
   local nx = (x > 1) and (x / 100) or x
   local ny = (y > 1) and (y / 100) or y
+  nx = math.max(0, math.min(1, nx))
+  ny = math.max(0, math.min(1, ny))
   local setAny = false
 
   -- 1. Native Blizzard Map Pin + SuperTrack directional arrow (WoW: Forever 1.60.1+)
@@ -291,13 +376,18 @@ function Waypoints.SetPin(mapId, x, y, title)
 
   -- 2. TomTom integration (if installed)
   if _G.TomTom and type(_G.TomTom.AddWaypoint) == "function" then
-    local okTT = pcall(_G.TomTom.AddWaypoint, _G.TomTom, mapId, nx, ny, {
+    if lastTomTomUid and type(_G.TomTom.RemoveWaypoint) == "function" then
+      pcall(_G.TomTom.RemoveWaypoint, _G.TomTom, lastTomTomUid)
+      lastTomTomUid = nil
+    end
+    local okTT, uid = pcall(_G.TomTom.AddWaypoint, _G.TomTom, mapId, nx, ny, {
       title = title or "Forever Craft Trainer",
       persistent = false,
       minimap = true,
       world = true,
     })
-    if okTT then
+    if okTT and uid ~= nil then
+      lastTomTomUid = uid
       setAny = true
     end
   end
@@ -305,7 +395,7 @@ function Waypoints.SetPin(mapId, x, y, title)
   return setAny
 end
 
---- Clear any active native Blizzard user waypoint pin.
+--- Clear any active native Blizzard user waypoint pin and tracked TomTom waypoint.
 function Waypoints.ClearPin()
   if C_Map and C_Map.ClearUserWaypoint then
     pcall(C_Map.ClearUserWaypoint)
@@ -315,28 +405,43 @@ function Waypoints.ClearPin()
   elseif C_SuperTrackManager and C_SuperTrackManager.SetSuperTrackedUserWaypoint then
     pcall(C_SuperTrackManager.SetSuperTrackedUserWaypoint, false)
   end
+  if lastTomTomUid and _G.TomTom and type(_G.TomTom.RemoveWaypoint) == "function" then
+    pcall(_G.TomTom.RemoveWaypoint, _G.TomTom, lastTomTomUid)
+  end
+  lastTomTomUid = nil
 end
 
 --- Resolve the appropriate profession trainer for learning a recipe at reqSkill.
-function Waypoints.GetTrainerForSkill(professionSlug, faction, reqSkill)
+function Waypoints.GetTrainerForSkill(professionSlug, faction, reqSkill, knownMapId, knownContinent)
   local profMeta = ns.PROFESSION_MAP and ns.PROFESSION_MAP[professionSlug]
   local fac = (faction == "horde") and "horde" or "alliance"
   local trainers = profMeta and profMeta.trainers and profMeta.trainers[fac]
   if not trainers then
     return nil
   end
-  local s = reqSkill or 1
+  local s = tonumber(reqSkill) or 1
+  local isQuestArtisan = (professionSlug == "cooking" or professionSlug == "first-aid")
   local chosen
-  if s > 225 then
-    chosen = trainers.artisan or trainers.expert or trainers.journeyman or trainers.apprentice
-  elseif s > 150 then
-    chosen = trainers.expert or trainers.artisan or trainers.journeyman or trainers.apprentice
-  elseif s > 75 then
-    chosen = trainers.journeyman or trainers.expert or trainers.apprentice
+  if isQuestArtisan then
+    if s >= 225 then
+      chosen = trainers.artisan or trainers.journeyman or trainers.apprentice
+    elseif s >= 50 then
+      chosen = trainers.journeyman or trainers.apprentice
+    else
+      chosen = trainers.apprentice or trainers.journeyman
+    end
   else
-    chosen = trainers.apprentice or trainers.journeyman or trainers.expert
+    if s >= 200 then
+      chosen = trainers.artisan or trainers.expert or trainers.journeyman or trainers.apprentice
+    elseif s >= 125 then
+      chosen = trainers.expert or trainers.artisan or trainers.journeyman or trainers.apprentice
+    elseif s >= 50 then
+      chosen = trainers.journeyman or trainers.expert or trainers.apprentice
+    else
+      chosen = trainers.apprentice or trainers.journeyman or trainers.expert
+    end
   end
-  return Waypoints.ResolveNearestTrainer(chosen)
+  return Waypoints.ResolveNearestTrainer(chosen, knownMapId, knownContinent)
 end
 
 --- Pin a trainer (or Shift-click to pin the departure boat/zeppelin/tram hub instead),
@@ -355,7 +460,11 @@ function Waypoints.PinTrainer(trainer, faction, pinTransitInstead)
       Waypoints.OpenMapAt(h.mapId)
     end
     if ns.Print then
-      ns.Print(string.format("Pinned transit: |cfff2c95c%s|r (%.1f, %.1f)%s", h.label, h.x, h.y, plan.routeText and (" — " .. plan.routeText) or ""))
+      local hx = tonumber(h.x)
+      local hy = tonumber(h.y)
+      local coordStr = (hx and hy) and string.format(" (%.1f, %.1f)", hx, hy) or ""
+      local prefix = pinned and "Pinned transit: " or "Transit: "
+      ns.Print(string.format("%s|cfff2c95c%s|r%s%s", prefix, tostring(h.label or "Transit Hub"), coordStr, plan.routeText and (" - " .. plan.routeText) or ""))
     end
     return pinned
   end
@@ -376,11 +485,13 @@ function Waypoints.PinTrainer(trainer, faction, pinTransitInstead)
   end
 
   if ns.Print then
-    local coordTag = (plan.x and plan.y) and string.format(" (%.1f, %.1f)", plan.x, plan.y) or ""
+    local px = tonumber(plan.x)
+    local py = tonumber(plan.y)
+    local coordTag = (px and py) and string.format(" (%.1f, %.1f)", px, py) or ""
     local msg = string.format(
-      "Trainer: |cfff2c95c%s|r — %s%s%s",
-      trainer.name,
-      trainer.zone,
+      "Trainer: |cfff2c95c%s|r - %s%s%s",
+      tostring(trainer.name or "Trainer"),
+      tostring(trainer.zone or "Unknown"),
       coordTag,
       link
     )
@@ -409,11 +520,22 @@ local TIER_LABELS = {
 --- Uses liveMaxSkill (75 / 150 / 225 / 300) when learned so trained tiers auto-check off
 --- and unlearned cap upgrades (e.g. sitting at 75/75) become the active GOLD action!
 function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
-  local timeline = {}
   if not result or not result.steps or #result.steps == 0 then
-    return timeline
+    return {}
   end
 
+  local playerMapId, playerContinent = Waypoints.GetPlayerLocation()
+  if timelineCache.timeline
+    and timelineCache.result == result
+    and timelineCache.liveSkill == liveSkill
+    and timelineCache.liveMaxSkill == liveMaxSkill
+    and timelineCache.playerMapId == playerMapId
+    and timelineCache.playerContinent == playerContinent
+  then
+    return timelineCache.timeline
+  end
+
+  local timeline = {}
   local opts = result.options or {}
   local profession = opts.profession or "tailoring"
   local fromSkill = opts.fromSkill or 1
@@ -426,15 +548,17 @@ function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
   local isQuestArtisan = (profession == "cooking" or profession == "first-aid")
   local artisanGate = isQuestArtisan and 225 or 200
 
+  local locMapArg = playerMapId or false
+  local locContArg = playerContinent or false
   local function makeTrainerAction(t, atSkill, capBefore)
-    t = Waypoints.ResolveNearestTrainer(t)
+    t = Waypoints.ResolveNearestTrainer(t, locMapArg, locContArg)
     local isDone = false
     if liveMaxSkill ~= nil then
       isDone = (liveMaxSkill >= t.cap)
     elseif liveSkill ~= nil then
       isDone = (capBefore == 0) and (liveSkill > 1) or (liveSkill > capBefore)
     end
-    local plan = Waypoints.BuildTrainerPlan(t, faction)
+    local plan = Waypoints.BuildTrainerPlan(t, faction, locMapArg, locContArg)
     local tierLabel = TIER_LABELS[t.tier] or "Trainer"
     return {
       kind = "trainer",
@@ -446,8 +570,8 @@ function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
       cap = t.cap,
       capBefore = capBefore,
       plan = plan,
-      title = string.format("Train %s %s (cap %d)", tierLabel, profName, t.cap),
-      shortTitle = string.format("Train %s (%s)", tierLabel, t.name),
+      title = string.format("Train %s %s (cap %d)", tierLabel, profName, t.cap or 300),
+      shortTitle = string.format("Train %s (%s)", tierLabel, tostring(t.name or "Trainer")),
       isDone = isDone,
       isCurrent = false,
     }
@@ -473,15 +597,9 @@ function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
     and (isQuestArtisan and (toSkill > 225) or (toSkill > 225 or maxStepMinSkill >= 200))
     and (fromSkill <= 225 or (liveMaxSkill ~= nil and liveMaxSkill < 300))
 
-  -- Lookup full recipe tuple for exact non-linear orange/yellow/green craft splitting
-  local recipeById = {}
-  local profRecipes = ns.RecipesByProfession and ns.RecipesByProfession[profession] or nil
-  if profRecipes then
-    for i = 1, #profRecipes do
-      recipeById[profRecipes[i][1]] = profRecipes[i]
-    end
-  end
-  local otRank = opts.workingOvertimeRank or 5
+  -- Cached recipe lookup for exact non-linear orange/yellow/green craft splitting
+  local recipeById = getRecipeByIdMap(profession) or {}
+  local otRank = opts.workingOvertimeRank or 0
 
   local function expectedCraftsOverRange(st, lo, hi)
     local r = recipeById[st.recipeId]
@@ -658,6 +776,13 @@ function Waypoints.BuildActionTimeline(result, liveSkill, liveMaxSkill)
       end
     end
   end
+
+  timelineCache.result = result
+  timelineCache.liveSkill = liveSkill
+  timelineCache.liveMaxSkill = liveMaxSkill
+  timelineCache.playerMapId = playerMapId
+  timelineCache.playerContinent = playerContinent
+  timelineCache.timeline = timeline
 
   return timeline
 end

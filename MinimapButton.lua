@@ -16,12 +16,20 @@ local function getRadius()
   return 80
 end
 
+local function sanitizeAngle(angleDeg)
+  local n = tonumber(angleDeg)
+  if type(n) ~= "number" or n ~= n or n == math.huge or n == -math.huge then
+    return 220
+  end
+  return n
+end
+
 local function updatePosition(angleDeg)
   if not button then
     return
   end
   local radius = getRadius()
-  local rad = math.rad(angleDeg or 220)
+  local rad = math.rad(sanitizeAngle(angleDeg))
   local x = math.cos(rad) * radius
   local y = math.sin(rad) * radius
   button:ClearAllPoints()
@@ -63,6 +71,9 @@ function MinimapButton.Init()
       mask:SetSize(21, 21)
       mask:SetPoint("CENTER", 0, 0)
       pcall(icon.AddMaskTexture, icon, mask)
+      if bg.AddMaskTexture then
+        pcall(bg.AddMaskTexture, bg, mask)
+      end
     end
   end
 
@@ -72,12 +83,18 @@ function MinimapButton.Init()
   border:SetPoint("TOPLEFT", 0, 0)
   border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
 
-  local angle = (ForeverCraftDB and ForeverCraftDB.minimapAngle) or 220
+  local angle = sanitizeAngle(ForeverCraftDB and ForeverCraftDB.minimapAngle)
+  if ForeverCraftDB then
+    ForeverCraftDB.minimapAngle = angle
+  end
   updatePosition(angle)
 
   local isDragging = false
   button:SetScript("OnDragStart", function(self)
     isDragging = true
+    if GameTooltip then
+      GameTooltip:Hide()
+    end
     self:SetScript("OnUpdate", function()
       local mx, my = Minimap:GetCenter()
       local scale = Minimap:GetEffectiveScale()
@@ -86,7 +103,7 @@ function MinimapButton.Init()
       end
       local cx, cy = GetCursorPosition()
       cx, cy = cx / scale, cy / scale
-      local deg = math.deg(math.atan2(cy - my, cx - mx))
+      local deg = sanitizeAngle(math.deg(math.atan2(cy - my, cx - mx)))
       if ForeverCraftDB then
         ForeverCraftDB.minimapAngle = deg
       end
@@ -138,12 +155,16 @@ function MinimapButton.Init()
     GameTooltip:AddLine("|cfff2c95cForever Craft|r", 1, 1, 1)
 
     local res = ns.lastResult
-    if res and res.options and ns.PROFESSION_MAP then
-      local pMeta = ns.PROFESSION_MAP[res.options.profession]
-      local pName = pMeta and pMeta.name or res.options.profession
+    if res and type(res.options) == "table" and type(res.totals) == "table" and ns.PROFESSION_MAP and ns.Pricing and ns.Pricing.FormatCopper then
+      local profSlug = res.options.profession
+      local pMeta = profSlug and ns.PROFESSION_MAP[profSlug]
+      local pName = (pMeta and pMeta.name) or tostring(profSlug or "Profession")
+      local fromS = tonumber(res.options.fromSkill) or 1
+      local toS = tonumber(res.options.toSkill) or 300
+      local costCopper = res.options.useBags and res.totals.outOfPocketNet or res.totals.netCost
       GameTooltip:AddDoubleLine(
-        string.format("%s (%d -> %d)", pName, res.options.fromSkill, res.options.toSkill),
-        ns.Pricing.FormatCopper(res.options.useBags and res.totals.outOfPocketNet or res.totals.netCost),
+        string.format("%s (%d -> %d)", pName, fromS, toS),
+        ns.Pricing.FormatCopper(costCopper or 0),
         0.81,
         0.84,
         0.89
@@ -167,8 +188,8 @@ function MinimapButton.Init()
     GameTooltip:Show()
   end)
 
-  button:SetScript("OnLeave", function()
-    if GameTooltip then
+  button:SetScript("OnLeave", function(self)
+    if GameTooltip and (not GameTooltip.IsOwned or GameTooltip:IsOwned(self)) then
       GameTooltip:Hide()
     end
   end)

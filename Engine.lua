@@ -46,8 +46,9 @@ ns.DefaultPrices = {
 }
 
 local function resolveRegionalSnapshot(snapshots, fallback)
+  local validFallback = (type(fallback) == "table" and type(fallback.prices) == "table") and fallback or nil
   if type(snapshots) ~= "table" or next(snapshots) == nil then
-    return fallback
+    return validFallback
   end
   local region = "eu"
   if GetCurrentRegionName then
@@ -76,15 +77,15 @@ local function resolveRegionalSnapshot(snapshots, fallback)
       return snap
     end
   end
-  if fallback and fallback.prices then
-    return fallback
+  if validFallback then
+    return validFallback
   end
   for _, snap in pairs(snapshots) do
-    if snap and snap.prices then
+    if type(snap) == "table" and type(snap.prices) == "table" then
       return snap
     end
   end
-  return fallback
+  return validFallback
 end
 
 --- Register an external Data Pack (e.g. ForeverCraft_Data) into the engine.
@@ -150,7 +151,7 @@ function ns.RegisterDataPack(pack)
   end
 
   local picked = resolveRegionalSnapshot(pack.PriceSnapshots, pack.DefaultPrices)
-  if type(picked) == "table" then
+  if type(picked) == "table" and type(picked.prices) == "table" then
     ns.DefaultPrices = picked
     ns.SNAPSHOT_UPDATED_AT = picked.updatedAt or pack.snapshotUpdatedAt
     ns.SNAPSHOT_HOUSE = picked.house or pack.snapshotHouse
@@ -173,7 +174,7 @@ function ns.RegisterDataPack(pack)
     itemCount = pack.itemCount or 0,
   }
 
-  if ns.OnDataPackLoaded then
+  if ns.DataPackLoaded and ns.OnDataPackLoaded then
     ns.OnDataPackLoaded()
   end
   return ns.DataPackLoaded
@@ -182,10 +183,10 @@ end
 function ns.RefreshDefaultSnapshotForPlayer()
   if type(ns.PriceSnapshots) == "table" and next(ns.PriceSnapshots) ~= nil then
     local picked = resolveRegionalSnapshot(ns.PriceSnapshots, ns.DefaultPrices)
-    if type(picked) == "table" then
+    if type(picked) == "table" and type(picked.prices) == "table" then
       ns.DefaultPrices = picked
-      ns.SNAPSHOT_UPDATED_AT = picked.updatedAt
-      ns.SNAPSHOT_HOUSE = picked.house
+      ns.SNAPSHOT_UPDATED_AT = picked.updatedAt or ns.SNAPSHOT_UPDATED_AT
+      ns.SNAPSHOT_HOUSE = picked.house or ns.SNAPSHOT_HOUSE
     end
   end
 end

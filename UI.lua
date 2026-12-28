@@ -8,52 +8,83 @@ ns.UI = UI
 
 local FRAME_W = 512
 local FRAME_H = 520
-local WELL_TOP_OFFSET = 54
 local WELL_CONTENT_W = 446
 local FOOTER_H = 42
 
+local VALID_TABS = {
+  setup = true,
+  route = true,
+  shopping = true,
+  guide = true,
+}
+
 -- Calibrated WoW: Forever warm dark soot / antique bronze / matte wine-claret palette
 local C = {
-  bgShell      = { 0.078, 0.063, 0.051, 0.98 }, -- #14100d
-  bgTitle      = { 0.110, 0.059, 0.031, 0.98 }, -- #1c0f08
-  bgWell       = { 0.035, 0.027, 0.020, 0.94 }, -- #090705
-  bgFooter     = { 0.063, 0.047, 0.035, 0.96 }, -- #100c09
-  bgSection    = { 0.067, 0.051, 0.039, 0.84 }, -- #110d0a
-  bgFolded     = { 0.086, 0.067, 0.047, 0.58 },
-  bgSlat       = { 0.106, 0.080, 0.058, 0.90 }, -- #1b140f
-  bgSlatAlt    = { 0.082, 0.063, 0.047, 0.88 },
-  bgActive     = { 0.245, 0.172, 0.098, 0.82 },
-  bgTrainer    = { 0.188, 0.137, 0.070, 0.88 },
-  bgLearn      = { 0.125, 0.098, 0.067, 0.86 },
-  bgTrench     = { 0.031, 0.024, 0.020, 0.96 }, -- #080605
-  bgHover      = { 0.180, 0.133, 0.086, 0.80 },
-  bgRowHover   = { 0.220, 0.165, 0.105, 0.42 },
-  bgBanner     = { 0.195, 0.135, 0.065, 0.92 },
-  bgClaret     = { 0.431, 0.098, 0.094, 0.98 }, -- #6e1918
-  bgClaretHi   = { 0.565, 0.125, 0.133, 0.98 }, -- #902022
-  bgSecBtn     = { 0.155, 0.145, 0.138, 0.96 },
-  bgSecHi      = { 0.235, 0.212, 0.190, 0.96 },
-  bgDisBtn     = { 0.115, 0.112, 0.108, 0.92 },
-  bgInput      = { 0.028, 0.024, 0.024, 0.98 },
-  bgMenu       = { 0.030, 0.026, 0.024, 0.97 },
-  bgTabWell    = { 0.045, 0.035, 0.025, 0.98 },
-  borderBronze = { 0.416, 0.329, 0.208, 1.00 }, -- #6a5435
-  borderSubtle = { 0.255, 0.204, 0.145, 0.85 },
-  borderDim    = { 0.180, 0.145, 0.105, 0.72 },
-  borderGold   = { 0.949, 0.788, 0.361, 0.85 }, -- #f2c95c
-  borderTabAct = { 0.965, 0.863, 0.345, 1.00 }, -- #f6dc58
-  borderClaret = { 0.560, 0.480, 0.500, 0.92 },
-  borderInput  = { 0.455, 0.430, 0.405, 0.95 },
-  borderGreen  = { 0.243, 0.878, 0.243, 0.80 },
-  textGold     = { 0.949, 0.788, 0.361 },       -- #f2c95c
-  textMain     = { 0.922, 0.890, 0.827 },       -- #ebe3d3
-  textSub      = { 0.784, 0.753, 0.706 },       -- #c8c0b4
-  textMute     = { 0.643, 0.620, 0.588 },       -- #a49e96
-  textDim      = { 0.480, 0.458, 0.428 },
-  textGreen    = { 0.243, 0.878, 0.243 },       -- #3ee03e
-  textViolet   = { 0.773, 0.608, 1.000 },       -- #c59bff
-  textAmber    = { 0.890, 0.651, 0.337 },
-  textRed      = { 1.000, 0.340, 0.300 },
+  transparent     = { 0, 0, 0, 0 },
+  bgShell         = { 0.078, 0.063, 0.051, 0.98 }, -- #14100d
+  bgTitle         = { 0.110, 0.059, 0.031, 0.98 }, -- #1c0f08
+  bgWell          = { 0.035, 0.027, 0.020, 0.94 }, -- #090705
+  bgFooter        = { 0.063, 0.047, 0.035, 0.96 }, -- #100c09
+  bgSection       = { 0.067, 0.051, 0.039, 0.84 }, -- #110d0a
+  bgFolded        = { 0.086, 0.067, 0.047, 0.58 },
+  bgSlat          = { 0.106, 0.080, 0.058, 0.90 }, -- #1b140f
+  bgSlatAlt       = { 0.082, 0.063, 0.047, 0.88 },
+  bgActive        = { 0.245, 0.172, 0.098, 0.82 },
+  bgTrainer       = { 0.188, 0.137, 0.070, 0.88 },
+  bgLearn         = { 0.125, 0.098, 0.067, 0.86 },
+  bgTrench        = { 0.031, 0.024, 0.020, 0.96 }, -- #080605
+  bgHover         = { 0.180, 0.133, 0.086, 0.80 },
+  bgRowHover      = { 0.220, 0.165, 0.105, 0.42 },
+  bgBanner        = { 0.195, 0.135, 0.065, 0.92 },
+  bgClaret        = { 0.431, 0.098, 0.094, 0.98 }, -- #6e1918
+  bgClaretHi      = { 0.565, 0.125, 0.133, 0.98 }, -- #902022
+  bgSecBtn        = { 0.155, 0.145, 0.138, 0.96 },
+  bgSecHi         = { 0.235, 0.212, 0.190, 0.96 },
+  bgDisBtn        = { 0.115, 0.112, 0.108, 0.92 },
+  bgInput         = { 0.028, 0.024, 0.024, 0.98 },
+  bgInputHover    = { 0.080, 0.070, 0.060, 0.96 },
+  bgMenu          = { 0.030, 0.026, 0.024, 0.97 },
+  bgMenuHover     = { 0.420, 0.320, 0.120, 0.45 },
+  bgTabWell       = { 0.045, 0.035, 0.025, 0.98 },
+  bgHdr           = { 0.105, 0.080, 0.055, 0.90 },
+  bgRowStripe     = { 0.105, 0.080, 0.056, 0.55 },
+  bgStyleStripe   = { 0.095, 0.072, 0.052, 0.55 },
+  bgAltRow        = { 0.095, 0.072, 0.052, 0.72 },
+  bgRankStripe    = { 0.115, 0.088, 0.056, 0.60 },
+  bgGuideIdle     = { 0.082, 0.063, 0.047, 0.72 },
+  bgRadioDot      = { 0.960, 0.760, 0.160, 1.00 },
+  borderBronze    = { 0.416, 0.329, 0.208, 1.00 }, -- #6a5435
+  borderSubtle    = { 0.255, 0.204, 0.145, 0.85 },
+  borderDim       = { 0.180, 0.145, 0.105, 0.72 },
+  borderGold      = { 0.949, 0.788, 0.361, 0.85 }, -- #f2c95c
+  borderTabAct    = { 0.965, 0.863, 0.345, 1.00 }, -- #f6dc58
+  borderClaret    = { 0.560, 0.480, 0.500, 0.92 },
+  borderInput     = { 0.455, 0.430, 0.405, 0.95 },
+  borderGreen     = { 0.243, 0.878, 0.243, 0.80 },
+  borderActiveMat = { 0.850, 0.700, 0.300, 0.58 },
+  borderActiveSlat= { 0.800, 0.635, 0.290, 0.55 },
+  borderTrainerHi = { 0.830, 0.680, 0.300, 0.50 },
+  borderGuideHi   = { 0.910, 0.760, 0.220, 0.62 },
+  borderGuideCraft= { 0.800, 0.635, 0.290, 0.52 },
+  borderTrench    = { 0.160, 0.130, 0.095, 1.00 },
+  borderFooter    = { 0.240, 0.190, 0.140, 0.85 },
+  textGold        = { 0.949, 0.788, 0.361 },       -- #f2c95c
+  textMain        = { 0.922, 0.890, 0.827 },       -- #ebe3d3
+  textSub         = { 0.784, 0.753, 0.706 },       -- #c8c0b4
+  textMute        = { 0.643, 0.620, 0.588 },       -- #a49e96
+  textDim         = { 0.480, 0.458, 0.428 },
+  textGreen       = { 0.243, 0.878, 0.243 },       -- #3ee03e
+  textViolet      = { 0.773, 0.608, 1.000 },       -- #c59bff
+  textAmber       = { 0.890, 0.651, 0.337 },
+  textRed         = { 1.000, 0.340, 0.300 },
+  textGoldVend    = { 0.847, 0.729, 0.306 },
+  textTrainWait   = { 0.769, 0.706, 0.588 },
+  textWarn        = { 0.847, 0.659, 0.408 },
+  textLinkMute    = { 0.612, 0.561, 0.490 },
+  textMarginal    = { 0.784, 0.706, 0.549 },
+  textBuyTag      = { 0.847, 0.718, 0.294 },
+  optCreditTrue   = { creditTone = true },
+  optCreditFalse  = { creditTone = false },
 }
 
 local PROF_ICONS = {
@@ -106,10 +137,15 @@ local state = {
   profMenuOpen = false,
   lastScanMode = nil,
   wasScanning = false,
+  lastScanCancelled = false,
   prevDeChecked = false,
   openAltKey = nil,
   peekGuideKey = nil,
   manualTrainedTiers = {},
+  pendingVisibility = nil,
+  pendingCombatRender = false,
+  pendingCombatModal = nil,
+  pendingCombatReset = false,
 }
 
 local widgets = {
@@ -134,19 +170,40 @@ local widgets = {
   scanBarLabel = nil,
   scanBarContainer = nil,
   portraitFallbackTex = nil,
+  combatFrame = nil,
 }
 
 local pools = {}
+-- Static widget event dispatchers (1 table = 1 upvalue, eliminates per-row closure allocations)
+local H = {}
 
 ----------------------------------------------------------------------
--- GUARDED WOW TEMPLATE / ATLAS / API HELPERS
+-- GUARDED WOW TEMPLATE / COMBAT / SCROLL / API HELPERS
 ----------------------------------------------------------------------
-local function hasTemplate(name)
-  return C_XMLUtil and type(C_XMLUtil.GetTemplateInfo) == "function" and C_XMLUtil.GetTemplateInfo(name) ~= nil
+local function inCombat()
+  return InCombatLockdown and InCombatLockdown() == true or false
 end
 
-local function hasAtlas(name)
-  return C_Texture and type(C_Texture.GetAtlasInfo) == "function" and C_Texture.GetAtlasInfo(name) ~= nil
+local function ensureCombatFrame()
+  if widgets.combatFrame or not CreateFrame then
+    return
+  end
+  local cf = CreateFrame("Frame")
+  if ns.SafeRegisterEvent then
+    ns.SafeRegisterEvent(cf, "PLAYER_REGEN_ENABLED")
+  elseif cf.RegisterEvent then
+    pcall(cf.RegisterEvent, cf, "PLAYER_REGEN_ENABLED")
+  end
+  cf:SetScript("OnEvent", function()
+    if UI.FlushCombatRefresh then
+      UI.FlushCombatRefresh()
+    end
+  end)
+  widgets.combatFrame = cf
+end
+
+local function hasTemplate(name)
+  return C_XMLUtil and type(C_XMLUtil.GetTemplateInfo) == "function" and C_XMLUtil.GetTemplateInfo(name) ~= nil
 end
 
 local function makeBox(frameType, name, parent, template)
@@ -159,15 +216,42 @@ end
 
 local function stylePanel(frame, bg, border)
   if frame and frame.SetBackdrop then
-    frame:SetBackdrop(SOLID_BACKDROP)
+    if frame._bdApplied ~= SOLID_BACKDROP then
+      frame:SetBackdrop(SOLID_BACKDROP)
+      frame._bdApplied = SOLID_BACKDROP
+    end
     frame:SetBackdropColor(bg[1], bg[2], bg[3], bg[4] or 1)
     frame:SetBackdropBorderColor(border[1], border[2], border[3], border[4] or 1)
   end
 end
 
 local function setFontSize(fs, size)
-  if fs and fs.SetFont and STANDARD_TEXT_FONT then
-    pcall(fs.SetFont, fs, STANDARD_TEXT_FONT, size or 11, "")
+  local target = size or 11
+  if fs and fs._fontSize ~= target and fs.SetFont and STANDARD_TEXT_FONT then
+    local ok = pcall(fs.SetFont, fs, STANDARD_TEXT_FONT, target, "")
+    if ok then
+      fs._fontSize = target
+    end
+  end
+end
+
+local function hideTooltipOwned(owner)
+  if GameTooltip then
+    if not GameTooltip.IsOwned or GameTooltip:IsOwned(owner) then
+      GameTooltip:Hide()
+    end
+  end
+end
+
+local function clearAllEditFocus()
+  if widgets.fromBox and widgets.fromBox.ClearFocus then
+    widgets.fromBox:ClearFocus()
+  end
+  if widgets.toBox and widgets.toBox.ClearFocus then
+    widgets.toBox:ClearFocus()
+  end
+  if widgets.modalFrame and widgets.modalFrame.editBox and widgets.modalFrame.editBox.ClearFocus then
+    widgets.modalFrame.editBox:ClearFocus()
   end
 end
 
@@ -282,15 +366,6 @@ local function getRecipeQuality(profSlug, recipeId)
   return 1
 end
 
-local function qualityTextColor(qual)
-  if qual == 2 then
-    return C.textGreen
-  elseif qual == 3 then
-    return { 0.30, 0.65, 1.00 }
-  end
-  return C.textMain
-end
-
 local function qualityHex(qual)
   if qual == 2 then
     return "|cff3ee03e"
@@ -391,8 +466,9 @@ local function applyBtnVariant(btn, variant)
     if btn.topSheen then btn.topSheen:Hide() end
     btn:Disable()
   elseif btn._variant == "link" then
-    stylePanel(btn, { 0, 0, 0, 0 }, { 0, 0, 0, 0 })
-    btn.label:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
+    stylePanel(btn, C.transparent, C.transparent)
+    local col = btn._linkColor or C.textMute
+    btn.label:SetTextColor(col[1], col[2], col[3])
     if btn.topSheen then btn.topSheen:Hide() end
     btn:Enable()
   else
@@ -432,6 +508,7 @@ local function createStyledButton(parent, width, height, text, variant, onClick,
   btn._tipTitle = tipTitle
   btn._tipBody = tipBody
   btn._onClick = onClick
+  btn._linkColor = nil
 
   function btn:SetVariant(v)
     applyBtnVariant(self, v)
@@ -447,7 +524,9 @@ local function createStyledButton(parent, width, height, text, variant, onClick,
       self.label:SetPoint("LEFT", self.icon, "RIGHT", 4, 0)
       self.label:SetPoint("RIGHT", -6, 0)
     else
-      self.icon:Hide()
+      if self.icon:IsShown() then
+        self.icon:Hide()
+      end
       self.label:ClearAllPoints()
       self.label:SetPoint("LEFT", 6, 0)
       self.label:SetPoint("RIGHT", -6, 0)
@@ -485,7 +564,7 @@ local function createStyledButton(parent, width, height, text, variant, onClick,
 
   btn:SetScript("OnLeave", function(self)
     applyBtnVariant(self, self._variant)
-    if GameTooltip then GameTooltip:Hide() end
+    hideTooltipOwned(self)
   end)
 
   btn:SetScript("OnClick", function(self, mouseBtn)
@@ -512,8 +591,14 @@ end
 
 local function hideUnusedPools()
   for _, p in pairs(pools) do
-    for i = (p.used or 0) + 1, #(p.items or {}) do
-      p.items[i]:Hide()
+    local items = p.items
+    if items then
+      for i = (p.used or 0) + 1, #items do
+        local item = items[i]
+        if item and (not item.IsShown or item:IsShown()) then
+          item:Hide()
+        end
+      end
     end
   end
 end
@@ -531,7 +616,9 @@ local function acquireFromPool(poolName, factory)
     p.items[p.used] = item
   end
   item:ClearAllPoints()
-  item:Show()
+  if not item.IsShown or not item:IsShown() then
+    item:Show()
+  end
   return item
 end
 
@@ -545,11 +632,13 @@ end
 local function acquireBoxFrame(depth)
   local d = depth or 1
   local poolKey = "boxes_" .. tostring(d)
-  return acquireFromPool(poolKey, function()
-    local f = makeBox("Frame", nil, getLayer(d))
-    f:EnableMouse(false)
-    return f
+  local f = acquireFromPool(poolKey, function()
+    local box = makeBox("Frame", nil, getLayer(d))
+    box:EnableMouse(false)
+    return box
   end)
+  f:SetAlpha(1)
+  return f
 end
 
 local function acquireDivider()
@@ -560,16 +649,19 @@ local function acquireDivider()
   end)
 end
 
-local function acquireText()
+local function acquireText(size)
   local fs = acquireFromPool("texts", function()
     local t = getLayer(5):CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     return t
   end)
   fs:SetJustifyH("LEFT")
+  if fs.SetJustifyV then fs:SetJustifyV("TOP") end
   fs:SetWordWrap(true)
+  if fs.SetMaxLines then fs:SetMaxLines(0) end
   fs:SetWidth(0)
+  if fs.SetHeight then fs:SetHeight(0) end
   fs:SetTextColor(C.textMain[1], C.textMain[2], C.textMain[3])
-  setFontSize(fs, 11.5)
+  setFontSize(fs, size or 11.5)
   return fs
 end
 
@@ -578,17 +670,29 @@ local function acquireButton()
     return createStyledButton(getLayer(6), 80, 24, "", "secondary", nil)
   end)
   btn:SetIcon(nil)
+  btn:SetAlpha(1)
   setFontSize(btn.label, 11)
+  btn._linkColor = nil
   btn._tipTitle = nil
   btn._tipBody = nil
   btn._onClick = nil
+  btn._arg1 = nil
+  btn._arg2 = nil
+  btn._arg3 = nil
   return btn
+end
+
+local function setIconHandlers(ic, onEnter, onClick)
+  ic._onEnter = onEnter
+  ic._onClick = onClick
+  ic:EnableMouse(onEnter ~= nil or onClick ~= nil)
 end
 
 local function acquireIconBox()
   local b = acquireFromPool("icons", function()
     local f = makeBox("Button", nil, getLayer(6))
     f:SetSize(28, 28)
+    f:EnableMouse(false)
     stylePanel(f, C.bgWell, C.borderBronze)
     local tex = f:CreateTexture(nil, "ARTWORK")
     tex:SetPoint("TOPLEFT", 2, -2)
@@ -598,8 +702,8 @@ local function acquireIconBox()
     f:SetScript("OnEnter", function(self)
       if self._onEnter then self._onEnter(self) end
     end)
-    f:SetScript("OnLeave", function()
-      if GameTooltip then GameTooltip:Hide() end
+    f:SetScript("OnLeave", function(self)
+      hideTooltipOwned(self)
     end)
     f:SetScript("OnClick", function(self, mb)
       if self._onClick then self._onClick(self, mb) end
@@ -607,23 +711,25 @@ local function acquireIconBox()
     return f
   end)
   b.tex:SetVertexColor(1, 1, 1, 1)
-  b._onEnter = nil
-  b._onClick = nil
+  b._arg1 = nil
+  b._arg2 = nil
+  b._arg3 = nil
+  setIconHandlers(b, nil, nil)
   return b
 end
 
 local function acquireClickableRow()
-  return acquireFromPool("rows", function()
-    local r = makeBox("Button", nil, getLayer(3))
-    r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    local bar = r:CreateTexture(nil, "OVERLAY")
+  local r = acquireFromPool("rows", function()
+    local row = makeBox("Button", nil, getLayer(3))
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    local bar = row:CreateTexture(nil, "OVERLAY")
     bar:SetWidth(2)
     bar:SetPoint("TOPLEFT", 1, -1)
     bar:SetPoint("BOTTOMLEFT", 1, 1)
     bar:Hide()
-    r.leftAccent = bar
+    row.leftAccent = bar
 
-    r:SetScript("OnEnter", function(self)
+    row:SetScript("OnEnter", function(self)
       if self._hoverBg then
         stylePanel(self, self._hoverBg, self._hoverBd or self._baseBd or C.borderBronze)
       end
@@ -631,31 +737,44 @@ local function acquireClickableRow()
         self._onEnter(self)
       end
     end)
-    r:SetScript("OnLeave", function(self)
+    row:SetScript("OnLeave", function(self)
       if self._baseBg then
         stylePanel(self, self._baseBg, self._baseBd or C.borderSubtle)
       end
-      if GameTooltip then GameTooltip:Hide() end
+      hideTooltipOwned(self)
     end)
-    r:SetScript("OnClick", function(self, mb)
+    row:SetScript("OnClick", function(self, mb)
       if self._onClick then self._onClick(self, mb) end
     end)
-    return r
+    return row
   end)
+  r:SetAlpha(1)
+  r.leftAccent:Hide()
+  r._baseBg = nil
+  r._baseBd = nil
+  r._hoverBg = nil
+  r._hoverBd = nil
+  r._onEnter = nil
+  r._onClick = nil
+  r._arg1 = nil
+  r._arg2 = nil
+  r._arg3 = nil
+  r._arg4 = nil
+  return r
 end
 
 local function acquireCheckRow()
-  return acquireFromPool("checks", function()
-    local row = makeBox("Button", nil, getLayer(3))
-    row:SetHeight(24)
-    row:RegisterForClicks("LeftButtonUp")
-    stylePanel(row, { 0, 0, 0, 0 }, { 0, 0, 0, 0 })
+  local row = acquireFromPool("checks", function()
+    local r = makeBox("Button", nil, getLayer(3))
+    r:SetHeight(24)
+    r:RegisterForClicks("LeftButtonUp")
+    stylePanel(r, C.transparent, C.transparent)
 
-    local box = makeBox("Frame", nil, row)
+    local box = makeBox("Frame", nil, r)
     box:SetSize(16, 16)
     box:SetPoint("LEFT", 4, 0)
     stylePanel(box, C.bgInput, C.borderInput)
-    row.box = box
+    r.box = box
 
     local chkTex = box:CreateTexture(nil, "OVERLAY")
     chkTex:SetSize(18, 18)
@@ -663,54 +782,62 @@ local function acquireCheckRow()
     chkTex:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
     chkTex:SetVertexColor(0.95, 0.79, 0.30, 1)
     chkTex:Hide()
-    row.chkTex = chkTex
+    r.chkTex = chkTex
 
-    local lbl = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local lbl = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     setFontSize(lbl, 11.5)
     lbl:SetPoint("LEFT", box, "RIGHT", 8, 0)
     lbl:SetJustifyH("LEFT")
     lbl:SetWordWrap(false)
-    row.label = lbl
+    r.label = lbl
 
-    local right = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local right = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     setFontSize(right, 10.5)
     right:SetPoint("RIGHT", -6, 0)
     right:SetJustifyH("RIGHT")
     right:SetWordWrap(false)
-    row.right = right
+    r.right = right
+    lbl:SetPoint("RIGHT", right, "LEFT", -6, 0)
 
-    row:SetScript("OnEnter", function(self)
-      stylePanel(self, C.bgRowHover, { 0, 0, 0, 0 })
+    r:SetScript("OnEnter", function(self)
+      stylePanel(self, C.bgRowHover, C.transparent)
       if self._tipTitle or self._tipBody then
         setTooltip(self, self._tipTitle, self._tipBody, "ANCHOR_RIGHT")
       end
     end)
-    row:SetScript("OnLeave", function(self)
-      stylePanel(self, { 0, 0, 0, 0 }, { 0, 0, 0, 0 })
-      if GameTooltip then GameTooltip:Hide() end
+    r:SetScript("OnLeave", function(self)
+      stylePanel(self, C.transparent, C.transparent)
+      hideTooltipOwned(self)
     end)
-    row:SetScript("OnClick", function(self)
+    r:SetScript("OnClick", function(self)
       if self._onToggle then self._onToggle(self) end
     end)
-    return row
+    return r
   end)
+  stylePanel(row, C.transparent, C.transparent)
+  row.chkTex:Hide()
+  row._tipTitle = nil
+  row._tipBody = nil
+  row._onToggle = nil
+  row._arg1 = nil
+  return row
 end
 
 local function acquireStyleRow()
-  return acquireFromPool("styleRows", function()
-    local row = makeBox("Button", nil, getLayer(3))
-    row:SetHeight(28)
-    row:RegisterForClicks("LeftButtonUp")
+  local row = acquireFromPool("styleRows", function()
+    local r = makeBox("Button", nil, getLayer(3))
+    r:SetHeight(28)
+    r:RegisterForClicks("LeftButtonUp")
 
-    local bar = row:CreateTexture(nil, "OVERLAY")
+    local bar = r:CreateTexture(nil, "OVERLAY")
     bar:SetWidth(2)
     bar:SetPoint("TOPLEFT", 1, -1)
     bar:SetPoint("BOTTOMLEFT", 1, 1)
     bar:SetColorTexture(C.textGold[1], C.textGold[2], C.textGold[3], 1)
     bar:Hide()
-    row.accent = bar
+    r.accent = bar
 
-    local radio = makeBox("Frame", nil, row)
+    local radio = makeBox("Frame", nil, r)
     radio:SetSize(13, 13)
     radio:SetPoint("LEFT", 10, 0)
     stylePanel(radio, C.bgInput, C.borderInput)
@@ -719,62 +846,74 @@ local function acquireStyleRow()
     dot:SetPoint("CENTER", 0, 0)
     dot:SetColorTexture(C.textGold[1], C.textGold[2], C.textGold[3], 1)
     dot:Hide()
-    row.radio = radio
-    row.radioDot = dot
+    r.radio = radio
+    r.radioDot = dot
 
-    local nameFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local nameFs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     setFontSize(nameFs, 11.5)
     nameFs:SetPoint("LEFT", radio, "RIGHT", 8, 0)
     nameFs:SetWidth(120)
     nameFs:SetJustifyH("LEFT")
     nameFs:SetWordWrap(false)
-    row.nameFs = nameFs
+    r.nameFs = nameFs
 
-    local recFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local recFs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     setFontSize(recFs, 11)
     recFs:SetPoint("RIGHT", -196, 0)
     recFs:SetWidth(46)
     recFs:SetJustifyH("RIGHT")
-    row.recFs = recFs
+    r.recFs = recFs
 
-    local crFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local crFs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     setFontSize(crFs, 11)
     crFs:SetPoint("RIGHT", -144, 0)
     crFs:SetWidth(48)
     crFs:SetJustifyH("RIGHT")
-    row.crFs = crFs
+    r.crFs = crFs
 
-    local timeFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local timeFs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     setFontSize(timeFs, 11)
     timeFs:SetPoint("RIGHT", -88, 0)
     timeFs:SetWidth(52)
     timeFs:SetJustifyH("RIGHT")
-    row.timeFs = timeFs
+    r.timeFs = timeFs
 
-    local costFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local costFs = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     setFontSize(costFs, 11)
     costFs:SetPoint("RIGHT", -10, 0)
     costFs:SetWidth(76)
     costFs:SetJustifyH("RIGHT")
-    row.costFs = costFs
+    r.costFs = costFs
 
-    row:SetScript("OnEnter", function(self)
+    r:SetScript("OnEnter", function(self)
       if not self._selected then
-        stylePanel(self, C.bgHover, { 0, 0, 0, 0 })
+        stylePanel(self, C.bgHover, C.transparent)
       end
       if self._tipTitle or self._tipBody then
         setTooltip(self, self._tipTitle, self._tipBody, "ANCHOR_RIGHT")
       end
     end)
-    row:SetScript("OnLeave", function(self)
-      stylePanel(self, self._baseBg, { 0, 0, 0, 0 })
-      if GameTooltip then GameTooltip:Hide() end
+    r:SetScript("OnLeave", function(self)
+      if self._baseBg then
+        stylePanel(self, self._baseBg, C.transparent)
+      end
+      hideTooltipOwned(self)
     end)
-    row:SetScript("OnClick", function(self)
+    r:SetScript("OnClick", function(self)
       if self._onSelect then self._onSelect(self) end
     end)
-    return row
+    return r
   end)
+  row._selected = false
+  row._baseBg = nil
+  row._tipTitle = nil
+  row._tipBody = nil
+  row._onSelect = nil
+  row._arg1 = nil
+  row._arg2 = nil
+  row.accent:Hide()
+  row.radioDot:Hide()
+  return row
 end
 
 ----------------------------------------------------------------------
@@ -880,7 +1019,7 @@ local function trainStatus(reqSkill, liveSkill, isDone)
   if diff <= 0 then
     return "Can train now", C.textGreen
   end
-  return string.format("%d more %s", diff, diff == 1 and "level" or "levels"), { 0.769, 0.706, 0.588 }
+  return string.format("%d more %s", diff, diff == 1 and "level" or "levels"), C.textTrainWait
 end
 
 local function describeAlternative(step, alt, profSlug)
@@ -1081,6 +1220,12 @@ local function openProfMenu(anchorBtn)
     menu:EnableMouse(true)
     menu:SetClampedToScreen(true)
     stylePanel(menu, C.bgMenu, C.borderBronze)
+    menu:SetScript("OnHide", function()
+      state.profMenuOpen = false
+    end)
+    if UISpecialFrames then
+      table.insert(UISpecialFrames, "ForeverCraftProfMenu")
+    end
     menu.rows = {}
     menu.div = menu:CreateTexture(nil, "ARTWORK")
     menu.div:SetHeight(1)
@@ -1115,7 +1260,7 @@ local function openProfMenu(anchorBtn)
       item = makeBox("Button", nil, menu)
       item:SetHeight(24)
       item:RegisterForClicks("LeftButtonUp")
-      stylePanel(item, { 0, 0, 0, 0 }, { 0, 0, 0, 0 })
+      stylePanel(item, C.transparent, C.transparent)
 
       local radio = makeBox("Frame", nil, item)
       radio:SetSize(13, 13)
@@ -1137,14 +1282,14 @@ local function openProfMenu(anchorBtn)
       setFontSize(sk, 11)
       sk:SetPoint("RIGHT", -10, 0)
       sk:SetJustifyH("RIGHT")
-      sk:SetTextColor(0.847, 0.729, 0.306)
+      sk:SetTextColor(C.textGoldVend[1], C.textGoldVend[2], C.textGoldVend[3])
       item.skillFs = sk
 
       item:SetScript("OnEnter", function(self)
-        stylePanel(self, { 0.42, 0.32, 0.12, 0.45 }, { 0, 0, 0, 0 })
+        stylePanel(self, C.bgMenuHover, C.transparent)
       end)
       item:SetScript("OnLeave", function(self)
-        stylePanel(self, { 0, 0, 0, 0 }, { 0, 0, 0, 0 })
+        stylePanel(self, C.transparent, C.transparent)
       end)
       item:SetScript("OnClick", function(self)
         if self._slug then
@@ -1188,13 +1333,360 @@ local function openProfMenu(anchorBtn)
 end
 
 ----------------------------------------------------------------------
+-- GUARDED VERTICAL SCROLL FACTORY (16001 MinimalScrollBar / Classic / Raw)
+----------------------------------------------------------------------
+local function createVerticalScroll(parent, namePrefix, contentW, customChild, onWheelCb)
+  local scroll, sb
+  local child = customChild
+  local useMinimal = hasTemplate("MinimalScrollBar") and ScrollUtil and ScrollUtil.InitScrollFrameWithScrollBar
+  if useMinimal then
+    scroll = CreateFrame("ScrollFrame", namePrefix, parent)
+    scroll:EnableMouseWheel(true)
+    sb = CreateFrame("EventFrame", namePrefix and (namePrefix .. "Bar") or nil, parent, "MinimalScrollBar")
+  elseif hasTemplate("UIPanelScrollFrameTemplate") then
+    scroll = CreateFrame("ScrollFrame", namePrefix, parent, "UIPanelScrollFrameTemplate")
+    scroll:EnableMouseWheel(true)
+  else
+    scroll = CreateFrame("ScrollFrame", namePrefix, parent)
+    scroll:EnableMouseWheel(true)
+  end
+
+  if not child then
+    child = CreateFrame("Frame", nil, scroll)
+    child:SetWidth(contentW or WELL_CONTENT_W)
+    child:SetHeight(1)
+  elseif child.SetParent then
+    child:SetParent(scroll)
+  end
+
+  -- Always attach ScrollChild BEFORE ScrollUtil.InitScrollFrameWithScrollBar!
+  scroll:SetScrollChild(child)
+
+  if useMinimal then
+    pcall(ScrollUtil.InitScrollFrameWithScrollBar, scroll, sb)
+    if onWheelCb and scroll.HookScript then
+      pcall(scroll.HookScript, scroll, "OnMouseWheel", onWheelCb)
+    end
+  else
+    scroll:SetScript("OnMouseWheel", function(self, delta)
+      if onWheelCb then onWheelCb(self, delta) end
+      if not self.GetVerticalScroll or not self.SetVerticalScroll then return end
+      local cur = self:GetVerticalScroll() or 0
+      local maxS = (self.GetVerticalScrollRange and self:GetVerticalScrollRange()) or 0
+      local nxt = math.max(0, math.min(maxS, cur - delta * 36))
+      self:SetVerticalScroll(nxt)
+      if type(self.ScrollBar) == "table" and self.ScrollBar.SetValue then
+        pcall(self.ScrollBar.SetValue, self.ScrollBar, nxt)
+      end
+    end)
+  end
+
+  return scroll, child, sb
+end
+
+----------------------------------------------------------------------
+-- STATIC WIDGET EVENT DISPATCHERS (ZERO PER-ROW CLOSURE ALLOCATIONS)
+----------------------------------------------------------------------
+H.confirmPending = function() if ns.ConfirmPendingChange then ns.ConfirmPendingChange() end end
+H.cancelPending = function() if ns.CancelPendingChange then ns.CancelPendingChange() end end
+H.undoRoute = function() if ns.UndoLastRouteChange then ns.UndoLastRouteChange() end end
+H.dismissOrphan = function() if ns.DismissOrphanWarning then ns.DismissOrphanWarning() end end
+H.unlockRoute = function() if ns.RequestUnlockRoute then ns.RequestUnlockRoute() end end
+H.dismissLockedScan = function() ns.lockedScanNotice = nil; rerenderNow() end
+H.goRoute = function() unlockSetupTabs(); UI.SetTab("route") end
+H.goShopping = function() UI.SetTab("shopping") end
+H.goGuide = function() UI.SetTab("guide") end
+H.toggleMini = function()
+  if ns.CraftCompanion and ns.CraftCompanion.ToggleMini then
+    ns.CraftCompanion.ToggleMini()
+    rerenderNow()
+  end
+end
+H.openAHDrawer = function()
+  if ns.AHDrawer and ns.AHDrawer.Open then ns.AHDrawer.Open() end
+end
+H.clearManualChecks = function()
+  if ns.ClearManualChecks then ns.ClearManualChecks() end
+end
+H.buySupplies = function()
+  if ns.AHDrawer and ns.AHDrawer.BuyMerchantSupplies then
+    ns.AHDrawer.BuyMerchantSupplies()
+  end
+end
+H.buyUnderway = function()
+  if ns.SetCashflowBudget then ns.SetCashflowBudget(-1) end
+end
+H.buyAllNow = function()
+  if ns.SetCashflowBudget then ns.SetCashflowBudget(0) end
+end
+H.toggleLock = function(self)
+  if self._arg1 then
+    if ns.RequestUnlockRoute then ns.RequestUnlockRoute() end
+  else
+    if ns.LockCurrentRoute then ns.LockCurrentRoute("manual") end
+  end
+end
+H.resetSwaps = function(self)
+  if ns.ClearPinnedSegments then ns.ClearPinnedSegments(self._arg1) end
+end
+H.foldedStage = function(self)
+  closeProfMenu()
+  state.setupStage = self._arg1
+  rerenderNow()
+end
+H.toggleProfMenu = function(self)
+  if state.profMenuOpen then
+    closeProfMenu()
+  else
+    openProfMenu(self)
+  end
+end
+H.stage1Continue = function(self)
+  closeProfMenu()
+  state.setupStage = self._arg1 and 2 or 3
+  rerenderNow()
+end
+H.toggleMatsExpanded = function()
+  state.matsExpanded = not state.matsExpanded
+  rerenderNow()
+end
+H.stage2Continue = function()
+  state.matsDecided = true
+  state.setupStage = 3
+  rerenderNow()
+end
+H.selectMatMode = function(self)
+  local optDef = self._arg1
+  local opts = getOpts()
+  if not optDef or not opts then return end
+  state.matsDecided = true
+  if opts.useBags ~= optDef.useBags or (opts.bagAware == true) ~= optDef.bagAware then
+    guardedChange(optDef.label, function()
+      opts.useBags = optDef.useBags
+      opts.bagAware = optDef.bagAware
+    end)
+  else
+    rerenderNow()
+  end
+end
+H.cancelScan = function()
+  state.lastScanCancelled = true
+  if ns.PriceSource and ns.PriceSource.CancelScan then
+    ns.PriceSource.CancelScan()
+  end
+  if not (ns.PriceSource and ns.PriceSource.IsScanning and ns.PriceSource.IsScanning()) then
+    state.wasScanning = false
+    state.lastScanCancelled = false
+    state.lastScanMode = nil
+    rerenderNow()
+  end
+end
+H.stage4Continue = function()
+  state.lastScanMode = "existing"
+  state.lastScanCancelled = false
+  unlockSetupTabs()
+  state.setupStage = 5
+  rerenderNow()
+end
+H.scanOne = function()
+  local opts = getOpts() or {}
+  state.lastScanMode = "one"
+  state.lastScanCancelled = false
+  state.wasScanning = true
+  if ns.PriceSource and ns.PriceSource.StartSmartScan then
+    ns.PriceSource.StartSmartScan(opts)
+  end
+  if ns.PriceSource and ns.PriceSource.IsScanning and ns.PriceSource.IsScanning() then
+    rerenderNow()
+  else
+    state.wasScanning = false
+  end
+end
+H.scanAll = function(self)
+  state.lastScanMode = "all"
+  state.lastScanCancelled = false
+  state.wasScanning = true
+  if ns.PriceSource and ns.PriceSource.StartFullReplicateScan then
+    ns.PriceSource.StartFullReplicateScan(self._arg1)
+  end
+  if ns.PriceSource and ns.PriceSource.IsScanning and ns.PriceSource.IsScanning() then
+    rerenderNow()
+  else
+    state.wasScanning = false
+  end
+end
+H.stage5Continue = function()
+  unlockSetupTabs()
+  state.setupStage = 6
+  rerenderNow()
+end
+H.selectStyle = function(self)
+  local sd, profSlug = self._arg1, self._arg2
+  local opts = getOpts()
+  if not sd or not opts then return end
+  guardedChange(sd.label .. " style", function()
+    opts.styleId = sd.id
+    opts.goldSpeed = sd.goldSpeed or 0
+    opts.afkWeight = sd.afkWeight or 0
+    opts.maxRecipes = sd.maxRecipes
+    opts.timeValueGoldPerHour = 0
+    if ForeverCraftCharDB and ForeverCraftCharDB.pinnedSegments then
+      ForeverCraftCharDB.pinnedSegments[profSlug] = nil
+    end
+  end)
+end
+H.pinTrainer = function(self)
+  pinTrainerAndTrack(self._arg1, self._arg2)
+end
+H.enterTrainerIcon = function(self)
+  local act, tr = self._arg1, self._arg2
+  if not act or not tr then return end
+  local lines = { tr.name .. " — " .. (tr.zone or "") .. (tr.coords and (" (" .. tr.coords .. ")") or "") }
+  if act.plan and act.plan.routeText then
+    lines[#lines + 1] = { act.plan.routeText, 0.65, 0.85, 0.98 }
+  elseif act.plan and act.plan.isSameZone then
+    lines[#lines + 1] = { "You are already in this city.", 0.35, 0.88, 0.45 }
+  end
+  if tr.travelTip then
+    lines[#lines + 1] = { tr.travelTip, 0.35, 0.88, 0.45 }
+  end
+  setTooltip(self, "Train " .. act.tierLabel .. " " .. act.profName, lines)
+end
+H.enterCraftIcon = function(self)
+  local st = self._arg1
+  if not st then return end
+  local lines = {
+    string.format("Skill %d-%d · %dx · %s", st.fromSkill, st.toSkill, st.crafts or 1, fmtShortDur(st.craftTimeMs)),
+  }
+  for mi = 1, #(st.materials or {}) do
+    local m = st.materials[mi]
+    lines[#lines + 1] = string.format("  %dx %s", m.totalCount or ((st.crafts or 1) * (m.countPerCraft or 1)), m.name or "Material")
+  end
+  if st.resaleCredit and st.resaleCredit > 0 then
+    local tag = (st.resaleSource == "de") and "Disenchant" or ((st.resaleSource == "ah") and "AH Resale" or "Vendor sell-back")
+    lines[#lines + 1] = { tag .. ": -" .. fmtPlain(st.resaleCredit), 0.24, 0.88, 0.24 }
+  end
+  setTooltip(self, st.recipeName, lines)
+end
+H.selectRecipe = function(self)
+  local st = self._arg1
+  if st and ns.PlayerSync then
+    ns.PlayerSync.SelectTradeSkillByName(st.recipeName, st.recipeId)
+  end
+end
+H.toggleAlt = function(self)
+  local key = self._arg1
+  state.openAltKey = (state.openAltKey == key) and nil or key
+  rerenderNow()
+end
+H.setDisp = function(self)
+  if ns.SetItemDisposition then
+    ns.SetItemDisposition(self._arg1, self._arg2, self._arg3)
+  end
+end
+H.enterAltIcon = function(self)
+  local alt = self._arg1
+  if not alt then return end
+  setTooltip(self, alt.recipeName, string.format("Skill %d-%d · %dx · %s · Est. %s", alt.fromSkill, alt.toSkill, alt.crafts or 1, fmtShortDur(alt.craftTimeMs), fmtPlain(alt.netCost)))
+end
+H.pinAlt = function(self)
+  state.openAltKey = nil
+  if ns.PinStepAlternative then
+    ns.PinStepAlternative(self._arg1)
+  end
+end
+H.selectPhase = function(self)
+  if ns.SetActivePhase then ns.SetActivePhase(self._arg1) end
+end
+H.toggleManualCheck = function(self)
+  if ns.ToggleManualCheck then ns.ToggleManualCheck(self._arg1) end
+end
+H.enterShopRow = function(self)
+  local it, eff, isAH, atAH = self._arg1, self._arg2, self._arg3, self._arg4
+  if not it or not eff then return end
+  local lines = {
+    string.format("%s · %s each", isAH and "Auction House" or "Vendor", fmtPlain(it.unitPrice)),
+    string.format("Owned: %d  |  In Mail: %d  |  Need: %d", eff.owned, eff.inMail, eff.needed),
+  }
+  if ns.PlayerSync and ns.PlayerSync.GetAltBreakdown then
+    local alts = ns.PlayerSync.GetAltBreakdown(it.itemId)
+    if alts and #alts > 0 then
+      local aParts = {}
+      for ai = 1, math.min(4, #alts) do
+        aParts[#aParts + 1] = string.format("%s (%d)", alts[ai].name, alts[ai].count)
+      end
+      lines[#lines + 1] = { "On alts: " .. table.concat(aParts, ", "), 0.55, 0.85, 0.98 }
+    end
+  end
+  if isAH then
+    lines[#lines + 1] = { atAH and "Left-click: search in Auction House" or "Open Auction House to search", 0.95, 0.79, 0.36 }
+  end
+  lines[#lines + 1] = { "Right-click or Shift-click: toggle bought", 0.65, 0.63, 0.60 }
+  setTooltip(self, it.name, lines, "ANCHOR_RIGHT")
+end
+H.clickShopRow = function(self, mouseBtn)
+  local it, isAH, atAH = self._arg1, self._arg3, self._arg4
+  if not it then return end
+  if mouseBtn == "RightButton" or (IsShiftKeyDown and IsShiftKeyDown()) then
+    if ns.ToggleManualCheck then ns.ToggleManualCheck(it.itemId) end
+    return
+  end
+  if isAH and atAH and ns.PriceSource and ns.PriceSource.SearchItemInAH then
+    ns.PriceSource.SearchItemInAH(it.name, it.itemId)
+  end
+end
+H.toggleRecipeChip = function(self)
+  local profSlug, st, known = self._arg1, self._arg2, self._arg3
+  if st and ns.PlayerSync and ns.PlayerSync.MarkRecipeKnown then
+    ns.PlayerSync.MarkRecipeKnown(profSlug, st.recipeId, st.recipeName, not known)
+    rerenderNow()
+  end
+end
+H.restartProf = function()
+  state.setupStage = 1
+  state.profChosen = false
+  UI.SetTab("setup")
+end
+H.peekGuide = function(self)
+  local key = self._arg1
+  state.peekGuideKey = (state.peekGuideKey == key) and nil or key
+  rerenderNow()
+end
+H.trainDone = function(self)
+  state.manualTrainedTiers[self._arg1] = true
+  state.peekGuideKey = nil
+  if ns.SyncCharacterToWizard then
+    ns.SyncCharacterToWizard(true, false)
+  else
+    rerenderNow()
+  end
+end
+H.learnedRecipe = function(self)
+  local profSlug, st = self._arg1, self._arg2
+  if st and ns.PlayerSync and ns.PlayerSync.MarkRecipeKnown then
+    ns.PlayerSync.MarkRecipeKnown(profSlug, st.recipeId, st.recipeName, true)
+  end
+  state.peekGuideKey = nil
+  rerenderNow()
+end
+H.craftAll = function(self)
+  local st, doQty, profName = self._arg1, self._arg2, self._arg3
+  if st and ns.PlayerSync and ns.PlayerSync.CraftRecipe then
+    local ok = ns.PlayerSync.CraftRecipe(st.recipeName, st.recipeId, doQty)
+    if not ok and ns.Print then
+      ns.Print("Open your " .. (profName or "profession") .. " window first, then click Craft All.")
+    end
+  end
+end
+
+----------------------------------------------------------------------
 -- PERSISTENT SKILL EDITBOXES & SCAN PROGRESS BAR
 ----------------------------------------------------------------------
 local function ensureSkillEditBoxes()
   if widgets.fromBox then
     return
   end
-  local function makeNumBox()
+  local function makeNumBox(isFrom)
     local eb = makeBox("EditBox", nil, getLayer(6))
     eb:SetSize(60, 26)
     eb:SetFontObject(GameFontHighlightSmall)
@@ -1205,12 +1697,23 @@ local function ensureSkillEditBoxes()
     stylePanel(eb, C.bgInput, C.borderInput)
     eb:SetScript("OnEditFocusGained", function(self)
       stylePanel(self, C.bgInput, C.borderGold)
+      if self.HighlightText then
+        self:HighlightText()
+      end
     end)
     eb:SetScript("OnEditFocusLost", function(self)
       stylePanel(self, C.bgInput, C.borderInput)
     end)
     eb:SetScript("OnEscapePressed", function(self)
       self:ClearFocus()
+    end)
+    eb:SetScript("OnTabPressed", function(self)
+      local other = isFrom and widgets.toBox or widgets.fromBox
+      if other and other:IsShown() and other.SetFocus then
+        other:SetFocus()
+      else
+        self:ClearFocus()
+      end
     end)
     eb:SetScript("OnEnterPressed", function(self)
       self:ClearFocus()
@@ -1221,8 +1724,8 @@ local function ensureSkillEditBoxes()
     eb:Hide()
     return eb
   end
-  widgets.fromBox = makeNumBox()
-  widgets.toBox = makeNumBox()
+  widgets.fromBox = makeNumBox(true)
+  widgets.toBox = makeNumBox(false)
 end
 
 local function ensureScanBar()
@@ -1259,7 +1762,7 @@ local function ensureScanBar()
 end
 
 ----------------------------------------------------------------------
--- PINNED TOP GUARD BANNER (Always visible above scroll — never scrolled off-screen!)
+-- PINNED TOP GUARD BANNER (Always visible above scroll — dynamically sized!)
 ----------------------------------------------------------------------
 local function updateGuardBanner()
   local g = widgets.guardBanner
@@ -1281,27 +1784,27 @@ local function updateGuardBanner()
       msg = string.format("|cfff2c95cRoute locked:|r Unlock to switch to %s?", p.label or "this option")
       primLbl = "Unlock & Switch"
     end
-    primFn = function() if ns.ConfirmPendingChange then ns.ConfirmPendingChange() end end
+    primFn = H.confirmPending
     secLbl = "Keep Locked"
-    secFn = function() if ns.CancelPendingChange then ns.CancelPendingChange() end end
+    secFn = H.cancelPending
   elseif ns.orphanWarning then
     local wInfo = ns.orphanWarning
     local mats = formatProtectedList(wInfo.items)
     msg = string.format("|cfff2c95cHeads up:|r This change no longer uses %s you bought or checked off.", mats)
     primLbl = "Undo"
-    primFn = function() if ns.UndoLastRouteChange then ns.UndoLastRouteChange() end end
+    primFn = H.undoRoute
     secLbl = "Keep New"
-    secFn = function() if ns.DismissOrphanWarning then ns.DismissOrphanWarning() end end
+    secFn = H.dismissOrphan
   elseif ns.lockedScanNotice then
     msg = "|cfff2c95cPrices updated:|r Your route stayed locked so bought mats aren't changed."
     primLbl = "Unlock"
-    primFn = function() if ns.RequestUnlockRoute then ns.RequestUnlockRoute() end end
+    primFn = H.unlockRoute
     secLbl = "Dismiss"
-    secFn = function() ns.lockedScanNotice = nil; rerenderNow() end
+    secFn = H.dismissLockedScan
   end
 
   if not msg then
-    g:Hide()
+    if g:IsShown() then g:Hide() end
     return 0
   end
 
@@ -1332,15 +1835,20 @@ local function updateGuardBanner()
     g.primBtn:Hide()
   end
 
-  local fullW = WELL_CONTENT_W + 14
-  g.msg:SetWidth(math.max(150, fullW + rightX - 12))
+  local bannerW = (g.GetWidth and g:GetWidth() or 0)
+  if bannerW < 200 then bannerW = WELL_CONTENT_W + 34 end
+  local msgW = math.max(150, bannerW + rightX - 18)
+  g.msg:SetWidth(msgW)
   g.msg:SetText(msg)
-  g:Show()
-  return 54
-end
 
-local function renderInlineBanners(yStart)
-  return yStart
+  local plainMsg = msg:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+  local estLines = math.max(1, math.ceil((#plainMsg * 6.0) / msgW))
+  local measuredH = (g.msg.GetStringHeight and g.msg:GetStringHeight()) or 0
+  local textH = math.max(measuredH, estLines * 14)
+  local banH = math.max(48, math.ceil(textH) + 16)
+  g:SetHeight(banH)
+  g:Show()
+  return banH + 6
 end
 
 ----------------------------------------------------------------------
@@ -1349,7 +1857,7 @@ end
 local function renderSetupTab(result)
   local opts = getOpts() or {}
   local w = WELL_CONTENT_W
-  local y = renderInlineBanners(2)
+  local y = 2
   local profSlug = opts.profession or "tailoring"
   local profName = getProfName(profSlug)
   local liveSkill = ns.PlayerSync and ns.PlayerSync.GetProfessionSkill(profSlug)
@@ -1373,31 +1881,24 @@ local function renderSetupTab(result)
     row._baseBd = C.borderDim
     row._hoverBg = C.bgHover
     row._hoverBd = C.borderBronze
-    row:SetAlpha(1)
-    row.leftAccent:Hide()
     stylePanel(row, row._baseBg, row._baseBd)
 
-    local lt = acquireText()
-    setFontSize(lt, 11.5)
-    lt:SetPoint("LEFT", row, "LEFT", 12, 0)
-    lt:SetWidth(w - 86)
-    lt:SetWordWrap(false)
-    lt:SetText("|cff7f7a72" .. label .. ":|r  |cffb5afa6" .. value .. "|r")
-
-    local rt = acquireText()
-    setFontSize(rt, 11)
+    local rt = acquireText(11)
     rt:SetJustifyH("RIGHT")
     rt:SetPoint("RIGHT", row, "RIGHT", -12, 0)
     rt:SetWidth(64)
-    rt:SetTextColor(0.612, 0.561, 0.490)
+    rt:SetTextColor(C.textLinkMute[1], C.textLinkMute[2], C.textLinkMute[3])
     rt:SetText(actionText or "Change")
 
-    row._onEnter = nil
-    row._onClick = function()
-      closeProfMenu()
-      state.setupStage = targetStage
-      rerenderNow()
-    end
+    local lt = acquireText(11.5)
+    lt:SetPoint("LEFT", row, "LEFT", 12, 0)
+    lt:SetPoint("RIGHT", rt, "LEFT", -8, 0)
+    lt:SetWidth(w - 92)
+    lt:SetWordWrap(false)
+    lt:SetText("|cff7f7a72" .. label .. ":|r  |cffb5afa6" .. value .. "|r")
+
+    row._arg1 = targetStage
+    row._onClick = H.foldedStage
     y = y + 42
   end
 
@@ -1407,8 +1908,7 @@ local function renderSetupTab(result)
     div:SetWidth(w - 8)
     div:SetColorTexture(0.51, 0.46, 0.40, 0.18)
 
-    local t = acquireText()
-    setFontSize(t, 11.5)
+    local t = acquireText(11.5)
     t:SetPoint("TOPLEFT", 12, -(y + 10))
     t:SetWidth(w - 24)
     t:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
@@ -1424,8 +1924,7 @@ local function renderSetupTab(result)
     sec:SetPoint("TOPLEFT", 0, -y)
     stylePanel(sec, C.bgSection, C.borderBronze)
 
-    local title = acquireText()
-    setFontSize(title, 13)
+    local title = acquireText(13)
     title:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
     title:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -12)
     title:SetText("Step 1: Choose your profession")
@@ -1436,16 +1935,11 @@ local function renderSetupTab(result)
     dd:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -38)
     dd._baseBg = C.bgInput
     dd._baseBd = C.borderBronze
-    dd._hoverBg = { 0.08, 0.07, 0.06, 0.96 }
+    dd._hoverBg = C.bgInputHover
     dd._hoverBd = C.borderGold
-    dd._baseAlpha = 1
-    dd._hoverAlpha = 1
-    dd:SetAlpha(1)
-    dd.leftAccent:Hide()
     stylePanel(dd, dd._baseBg, dd._baseBd)
 
-    local ddTxt = acquireText()
-    setFontSize(ddTxt, 12)
+    local ddTxt = acquireText(12)
     ddTxt:SetPoint("LEFT", dd, "LEFT", 10, 0)
     ddTxt:SetWidth(w - 72)
     ddTxt:SetWordWrap(false)
@@ -1462,36 +1956,23 @@ local function renderSetupTab(result)
     cap:SetPoint("RIGHT", dd, "RIGHT", -4, 0)
     stylePanel(cap, C.bgSecBtn, C.borderInput)
 
-    local arrow = acquireText()
-    setFontSize(arrow, 10)
+    local arrow = acquireText(10)
     arrow:SetJustifyH("CENTER")
     arrow:SetPoint("CENTER", cap, "CENTER", 0, 0)
     arrow:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
     arrow:SetText("v")
 
-    dd._onEnter = nil
-    dd._onClick = function(self)
-      if state.profMenuOpen then
-        closeProfMenu()
-      else
-        openProfMenu(self)
-      end
-    end
+    dd._onClick = H.toggleProfMenu
 
     if state.profChosen then
       local contBtn = acquireButton()
       contBtn:SetHeight(24)
-      contBtn:SetIcon(nil)
       contBtn.label:SetText("Continue")
       contBtn:SetVariant("primary")
       contBtn:FitWidth(84, 24)
       contBtn:SetPoint("BOTTOMRIGHT", sec, "BOTTOMRIGHT", -14, 12)
-      contBtn._tipTitle, contBtn._tipBody = nil, nil
-      contBtn._onClick = function()
-        closeProfMenu()
-        state.setupStage = hasMats and 2 or 3
-        rerenderNow()
-      end
+      contBtn._arg1 = hasMats
+      contBtn._onClick = H.stage1Continue
     end
 
     y = y + secH + 10
@@ -1507,34 +1988,36 @@ local function renderSetupTab(result)
       stylePanel(sec, C.bgSection, C.borderBronze)
 
       local sy = 12
-      local title = acquireText()
-      setFontSize(title, 13)
+      local title = acquireText(13)
       title:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
       title:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
       title:SetText("Materials Found")
       sy = sy + 20
 
-      local sub = acquireText()
-      setFontSize(sub, 11)
+      local subTxt = hasAllMats
+        and string.format("You already have all materials for %s in your bags & bank:", profName)
+        or string.format("Found %d %s material%s in your bags & bank:", #foundMats, profName, #foundMats == 1 and "" or "s")
+      local sub = acquireText(11)
       sub:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
       sub:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
       sub:SetWidth(w - 28)
       sub:SetWordWrap(true)
-      sub:SetText(hasAllMats
-        and string.format("You already have all materials for %s in your bags & bank:", profName)
-        or string.format("Found %d %s material%s in your bags & bank:", #foundMats, profName, #foundMats == 1 and "" or "s"))
-      sy = sy + 20
+      sub:SetText(subTxt)
+      local subLines = math.max(1, math.ceil((#subTxt * 6.2) / (w - 28)))
+      sy = sy + subLines * 15 + 6
 
       -- Compact list of detected materials with item icons + names + counts
       local maxInline = 6
       local showCount = state.matsExpanded and #foundMats or math.min(#foundMats, maxInline)
       local matRowH = 22
       local listH = showCount * matRowH + 4
+      local trenchW = w - 28
       local trench = acquireBoxFrame(2)
-      trench:SetSize(w - 28, listH)
+      trench:SetSize(trenchW, listH)
       trench:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
       stylePanel(trench, C.bgTrench, C.borderDim)
 
+      local nameMaxW = trenchW - 31 - 66 - 8
       for mi = 1, showCount do
         local m = foundMats[mi]
         local ry = (mi - 1) * matRowH + 2
@@ -1543,42 +2026,34 @@ local function renderSetupTab(result)
         ic:SetPoint("TOPLEFT", trench, "TOPLEFT", 6, -(ry + 2))
         stylePanel(ic, C.bgWell, C.borderSubtle)
         ic.tex:SetTexture(getItemIconSafe(m.itemId))
-        ic._onEnter = nil
-        ic._onClick = nil
 
-        local mName = acquireText()
-        setFontSize(mName, 11)
-        mName:SetPoint("LEFT", ic, "RIGHT", 7, 0)
-        mName:SetWidth(w - 122)
-        mName:SetWordWrap(false)
-        mName:SetTextColor(C.textMain[1], C.textMain[2], C.textMain[3])
-        mName:SetText(m.name or ("Item " .. tostring(m.itemId)))
-
-        local mCnt = acquireText()
-        setFontSize(mCnt, 11)
+        local mCnt = acquireText(11)
         mCnt:SetJustifyH("RIGHT")
         mCnt:SetPoint("TOPRIGHT", trench, "TOPRIGHT", -8, -(ry + 5))
         mCnt:SetWidth(58)
         mCnt:SetWordWrap(false)
         mCnt:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
         mCnt:SetText("x" .. tostring(m.count or 0))
+
+        local mName = acquireText(11)
+        mName:SetPoint("LEFT", ic, "RIGHT", 7, 0)
+        mName:SetPoint("RIGHT", mCnt, "LEFT", -8, 0)
+        mName:SetWidth(nameMaxW)
+        mName:SetWordWrap(false)
+        mName:SetTextColor(C.textMain[1], C.textMain[2], C.textMain[3])
+        mName:SetText(m.name or ("Item " .. tostring(m.itemId)))
       end
       sy = sy + listH + 4
 
       if #foundMats > maxInline then
         local expBtn = acquireButton()
         expBtn:SetHeight(18)
-        expBtn:SetIcon(nil)
         expBtn.label:SetText(state.matsExpanded and "Show fewer" or string.format("Show all %d items", #foundMats))
         setFontSize(expBtn.label, 10.5)
         expBtn:SetVariant("link")
         expBtn:FitWidth(96, 8)
         expBtn:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
-        expBtn._tipTitle, expBtn._tipBody = nil, nil
-        expBtn._onClick = function()
-          state.matsExpanded = not state.matsExpanded
-          rerenderNow()
-        end
+        expBtn._onClick = H.toggleMatsExpanded
         sy = sy + 20
       else
         sy = sy + 4
@@ -1618,16 +2093,13 @@ local function renderSetupTab(result)
         row:SetSize(w - 28, 38)
         row:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
         row._baseBg = optDef.active and C.bgActive or C.bgSlatAlt
-        row._baseBd = optDef.active and { 0.85, 0.70, 0.30, 0.58 } or C.borderDim
+        row._baseBd = optDef.active and C.borderActiveMat or C.borderDim
         row._hoverBg = optDef.active and C.bgActive or C.bgHover
         row._hoverBd = optDef.active and C.borderGold or C.borderBronze
-        row:SetAlpha(1)
         stylePanel(row, row._baseBg, row._baseBd)
         if optDef.active then
           row.leftAccent:SetColorTexture(0.91, 0.76, 0.22, 1)
           row.leftAccent:Show()
-        else
-          row.leftAccent:Hide()
         end
 
         local radio = acquireBoxFrame(4)
@@ -1638,11 +2110,10 @@ local function renderSetupTab(result)
           local dot = acquireBoxFrame(5)
           dot:SetSize(6, 6)
           dot:SetPoint("CENTER", radio, "CENTER", 0, 0)
-          stylePanel(dot, { 0.96, 0.76, 0.16, 1 }, { 0.96, 0.76, 0.16, 1 })
+          stylePanel(dot, C.bgRadioDot, C.bgRadioDot)
         end
 
-        local oTitle = acquireText()
-        setFontSize(oTitle, 11.5)
+        local oTitle = acquireText(11.5)
         oTitle:SetPoint("TOPLEFT", row, "TOPLEFT", 30, -5)
         oTitle:SetWidth(w - 68)
         oTitle:SetWordWrap(false)
@@ -1653,43 +2124,26 @@ local function renderSetupTab(result)
         )
         oTitle:SetText(optDef.label)
 
-        local oDesc = acquireText()
-        setFontSize(oDesc, 10)
+        local oDesc = acquireText(10)
         oDesc:SetPoint("TOPLEFT", row, "TOPLEFT", 30, -21)
         oDesc:SetWidth(w - 68)
         oDesc:SetWordWrap(false)
         oDesc:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
         oDesc:SetText(optDef.desc)
 
-        row._onEnter = nil
-        row._onClick = function()
-          state.matsDecided = true
-          if opts.useBags ~= optDef.useBags or (opts.bagAware == true) ~= optDef.bagAware then
-            guardedChange(optDef.label, function()
-              opts.useBags = optDef.useBags
-              opts.bagAware = optDef.bagAware
-            end)
-          else
-            rerenderNow()
-          end
-        end
+        row._arg1 = optDef
+        row._onClick = H.selectMatMode
         sy = sy + 43
       end
 
       sy = sy + 4
       local contBtn = acquireButton()
       contBtn:SetHeight(25)
-      contBtn:SetIcon(nil)
       contBtn.label:SetText("Continue")
       contBtn:SetVariant("primary")
       contBtn:FitWidth(94, 24)
       contBtn:SetPoint("TOPRIGHT", sec, "TOPRIGHT", -14, -sy)
-      contBtn._tipTitle, contBtn._tipBody = nil, nil
-      contBtn._onClick = function()
-        state.matsDecided = true
-        state.setupStage = 3
-        rerenderNow()
-      end
+      contBtn._onClick = H.stage2Continue
       sy = sy + 37
 
       sec:SetSize(w, sy)
@@ -1708,7 +2162,9 @@ local function renderSetupTab(result)
   -- STAGE 3: Skill Goal
   ensureSkillEditBoxes()
   if st < 3 then
+    widgets.fromBox:ClearFocus()
     widgets.fromBox:Hide()
+    widgets.toBox:ClearFocus()
     widgets.toBox:Hide()
     drawWait("Skill Goal")
   elseif st == 3 then
@@ -1717,14 +2173,12 @@ local function renderSetupTab(result)
     sec:SetPoint("TOPLEFT", 0, -y)
     stylePanel(sec, C.bgSection, C.borderBronze)
 
-    local title = acquireText()
-    setFontSize(title, 13)
+    local title = acquireText(13)
     title:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
     title:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -12)
     title:SetText("Skill Goal")
 
-    local fromLbl = acquireText()
-    setFontSize(fromLbl, 12)
+    local fromLbl = acquireText(12)
     fromLbl:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
     fromLbl:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -46)
     fromLbl:SetText("From")
@@ -1734,10 +2188,11 @@ local function renderSetupTab(result)
     if not widgets.fromBox:HasFocus() then
       widgets.fromBox:SetText(tostring(opts.fromSkill or liveSkill or 1))
     end
-    widgets.fromBox:Show()
+    if not widgets.fromBox:IsShown() then
+      widgets.fromBox:Show()
+    end
 
-    local toLbl = acquireText()
-    setFontSize(toLbl, 12)
+    local toLbl = acquireText(12)
     toLbl:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
     toLbl:SetPoint("LEFT", widgets.fromBox, "RIGHT", 10, 0)
     toLbl:SetText("to")
@@ -1747,7 +2202,9 @@ local function renderSetupTab(result)
     if not widgets.toBox:HasFocus() then
       widgets.toBox:SetText(tostring(opts.toSkill or 300))
     end
-    widgets.toBox:Show()
+    if not widgets.toBox:IsShown() then
+      widgets.toBox:Show()
+    end
 
     local function confirmGoal()
       local fVal = tonumber(widgets.fromBox:GetText()) or opts.fromSkill or 1
@@ -1772,17 +2229,17 @@ local function renderSetupTab(result)
 
     local confBtn = acquireButton()
     confBtn:SetHeight(25)
-    confBtn:SetIcon(nil)
     confBtn.label:SetText("Confirm")
     confBtn:SetVariant("primary")
     confBtn:FitWidth(84, 24)
     confBtn:SetPoint("RIGHT", sec, "RIGHT", -14, -12)
-    confBtn._tipTitle, confBtn._tipBody = nil, nil
     confBtn._onClick = confirmGoal
 
     y = y + 92
   else
+    widgets.fromBox:ClearFocus()
     widgets.fromBox:Hide()
+    widgets.toBox:ClearFocus()
     widgets.toBox:Hide()
     drawFolded("Skill Goal", string.format("%d to %d", opts.fromSkill or 1, opts.toSkill or 300), "Change", 3)
   end
@@ -1796,14 +2253,13 @@ local function renderSetupTab(result)
     widgets.scanBarContainer:Hide()
     drawWait("Scan Auction House")
   elseif st == 4 then
-    local secH = isScanning and 112 or 106
+    local secH = isScanning and 112 or 110
     local sec = acquireBoxFrame()
     sec:SetSize(w, secH)
     sec:SetPoint("TOPLEFT", 0, -y)
     stylePanel(sec, C.bgSection, C.borderBronze)
 
-    local title = acquireText()
-    setFontSize(title, 13)
+    local title = acquireText(13)
     title:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
     title:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -12)
     title:SetText("Scan Auction House")
@@ -1817,22 +2273,15 @@ local function renderSetupTab(result)
 
       local cancelBtn = acquireButton()
       cancelBtn:SetHeight(22)
-      cancelBtn:SetIcon(nil)
       cancelBtn.label:SetText("Cancel")
       cancelBtn:SetVariant("secondary")
       cancelBtn:FitWidth(68, 18)
       cancelBtn:SetPoint("BOTTOMRIGHT", sec, "BOTTOMRIGHT", -14, 10)
-      cancelBtn._tipTitle, cancelBtn._tipBody = nil, nil
-      cancelBtn._onClick = function()
-        if ns.PriceSource and ns.PriceSource.CancelScan then
-          ns.PriceSource.CancelScan()
-        end
-      end
+      cancelBtn._onClick = H.cancelScan
     else
       widgets.scanBarContainer:Hide()
       local allReady = hasAllMats and opts.useBags == true
-      local sub = acquireText()
-      setFontSize(sub, 11.5)
+      local sub = acquireText(11.5)
       sub:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
       sub:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -36)
       sub:SetWidth(w - 28)
@@ -1847,83 +2296,46 @@ local function renderSetupTab(result)
       if allReady then
         local contBtn = acquireButton()
         contBtn:SetHeight(26)
-        contBtn:SetIcon(nil)
         contBtn.label:SetText("Continue")
         contBtn:SetVariant("primary")
         contBtn:FitWidth(94, 24)
         contBtn:SetPoint("BOTTOMRIGHT", sec, "BOTTOMRIGHT", -14, 12)
-        contBtn._tipTitle, contBtn._tipBody = nil, nil
-        contBtn._onClick = function()
-          state.lastScanMode = "existing"
-          unlockSetupTabs()
-          state.setupStage = 5
-          rerenderNow()
-        end
+        contBtn._onClick = H.stage4Continue
 
         if atAH then
           local scanOneBtn = acquireButton()
           scanOneBtn:SetHeight(26)
-          scanOneBtn:SetIcon(nil)
           scanOneBtn.label:SetText("Scan for " .. profName .. " only")
           scanOneBtn:SetVariant("secondary")
           scanOneBtn:FitWidth(148, 22)
           scanOneBtn:SetPoint("RIGHT", contBtn, "LEFT", -8, 0)
-          scanOneBtn._tipTitle, scanOneBtn._tipBody = nil, nil
-          scanOneBtn._onClick = function()
-            state.lastScanMode = "one"
-            state.wasScanning = true
-            if ns.PriceSource and ns.PriceSource.StartSmartScan then
-              ns.PriceSource.StartSmartScan(opts)
-            end
-          end
+          scanOneBtn._onClick = H.scanOne
         end
       elseif atAH then
         local scanOneBtn = acquireButton()
         scanOneBtn:SetHeight(26)
-        scanOneBtn:SetIcon(nil)
         scanOneBtn.label:SetText("Scan for " .. profName .. " only")
         scanOneBtn:SetVariant("primary")
         scanOneBtn:FitWidth(154, 24)
         scanOneBtn:SetPoint("BOTTOMRIGHT", sec, "BOTTOMRIGHT", -14, 12)
-        scanOneBtn._tipTitle, scanOneBtn._tipBody = nil, nil
-        scanOneBtn._onClick = function()
-          state.lastScanMode = "one"
-          state.wasScanning = true
-          if ns.PriceSource and ns.PriceSource.StartSmartScan then
-            ns.PriceSource.StartSmartScan(opts)
-          end
-        end
+        scanOneBtn._onClick = H.scanOne
 
         local scanAllBtn = acquireButton()
         scanAllBtn:SetHeight(26)
-        scanAllBtn:SetIcon(nil)
         scanAllBtn.label:SetText("Scan All Professions")
         scanAllBtn:SetVariant("secondary")
         scanAllBtn:FitWidth(142, 22)
         scanAllBtn:SetPoint("RIGHT", scanOneBtn, "LEFT", -8, 0)
-        scanAllBtn._tipTitle, scanAllBtn._tipBody = nil, nil
-        scanAllBtn._onClick = function()
-          state.lastScanMode = "all"
-          state.wasScanning = true
-          if ns.PriceSource and ns.PriceSource.StartFullReplicateScan then
-            ns.PriceSource.StartFullReplicateScan(profSlug)
-          end
-        end
+        scanAllBtn._arg1 = profSlug
+        scanAllBtn._onClick = H.scanAll
       else
         local contBtn = acquireButton()
         contBtn:SetHeight(26)
-        contBtn:SetIcon(nil)
         contBtn.label:SetText("Continue")
         contBtn:SetVariant("primary")
         contBtn:FitWidth(96, 24)
         contBtn:SetPoint("BOTTOMRIGHT", sec, "BOTTOMRIGHT", -14, 12)
-        contBtn._tipTitle, contBtn._tipBody = nil, nil
-        contBtn._onClick = function()
-          state.lastScanMode = "existing"
-          unlockSetupTabs()
-          state.setupStage = 5
-          rerenderNow()
-        end
+        contBtn._onClick = H.stage4Continue
       end
     end
 
@@ -1964,8 +2376,7 @@ local function renderSetupTab(result)
     stylePanel(sec, C.bgSection, C.borderBronze)
 
     local sy = 12
-    local title = acquireText()
-    setFontSize(title, 13)
+    local title = acquireText(13)
     title:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
     title:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
     title:SetText("Preferences")
@@ -2134,17 +2545,11 @@ local function renderSetupTab(result)
     sy = sy + 8
     local contBtn = acquireButton()
     contBtn:SetHeight(25)
-    contBtn:SetIcon(nil)
     contBtn.label:SetText("Continue")
     contBtn:SetVariant("primary")
     contBtn:FitWidth(94, 24)
     contBtn:SetPoint("TOPRIGHT", sec, "TOPRIGHT", -14, -sy)
-    contBtn._tipTitle, contBtn._tipBody = nil, nil
-    contBtn._onClick = function()
-      unlockSetupTabs()
-      state.setupStage = 6
-      rerenderNow()
-    end
+    contBtn._onClick = H.stage5Continue
 
     sy = sy + 37
     sec:SetSize(w, sy)
@@ -2175,8 +2580,7 @@ local function renderSetupTab(result)
     stylePanel(sec, C.bgSection, C.borderBronze)
 
     local sy = 12
-    local title = acquireText()
-    setFontSize(title, 13)
+    local title = acquireText(13)
     title:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
     title:SetPoint("TOPLEFT", sec, "TOPLEFT", 14, -sy)
     title:SetText("Style")
@@ -2192,7 +2596,7 @@ local function renderSetupTab(result)
     local hdr = acquireBoxFrame(3)
     hdr:SetSize(tblW - 2, 22)
     hdr:SetPoint("TOPLEFT", tbl, "TOPLEFT", 1, -1)
-    stylePanel(hdr, { 0.105, 0.080, 0.055, 0.90 }, { 0, 0, 0, 0 })
+    stylePanel(hdr, C.bgHdr, C.transparent)
 
     local hDefs = {
       { text = "Style",   align = "LEFT",  x = 10,   w = 120 },
@@ -2203,8 +2607,7 @@ local function renderSetupTab(result)
     }
     for i = 1, #hDefs do
       local hd = hDefs[i]
-      local fs = acquireText()
-      setFontSize(fs, 10)
+      local fs = acquireText(10)
       fs:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
       fs:SetJustifyH(hd.align)
       fs:SetWidth(hd.w)
@@ -2223,8 +2626,8 @@ local function renderSetupTab(result)
       sr:SetWidth(tblW - 2)
       sr:SetPoint("TOPLEFT", tbl, "TOPLEFT", 1, -(22 + (i - 1) * 28))
       sr._selected = isSel
-      sr._baseBg = isSel and C.bgActive or ((i % 2 == 1) and { 0.095, 0.072, 0.052, 0.55 } or C.bgWell)
-      stylePanel(sr, sr._baseBg, { 0, 0, 0, 0 })
+      sr._baseBg = isSel and C.bgActive or ((i % 2 == 1) and C.bgStyleStripe or C.bgWell)
+      stylePanel(sr, sr._baseBg, C.transparent)
       sr._tipTitle = sd.label
       sr._tipBody = describeStyleDelta(sd, cheapOpt)
 
@@ -2244,9 +2647,15 @@ local function renderSetupTab(result)
       local recCnt = isSel and (result and #result.steps or sd.recipeCount) or (sd.recipeCount or 0)
       local crCnt = isSel and (t.totalCrafts or sd.totalCrafts) or (sd.totalCrafts or 0)
       local timeMs = isSel and (t.estimatedCraftTimeMs or sd.craftTimeMs) or (sd.craftTimeMs or 0)
-      local netC = isSel and (t.netCost or sd.netCost) or (sd.netCost or 0)
-      if opts.useBags and (t.bagSavings or 0) > 0 then
-        netC = math.max(0, netC - t.bagSavings)
+      local netC
+      if isSel then
+        if opts.useBags and t.outOfPocketNet ~= nil then
+          netC = t.outOfPocketNet
+        else
+          netC = (t.netCost ~= nil) and t.netCost or (sd.netCost or 0)
+        end
+      else
+        netC = sd.netCost or 0
       end
 
       sr.recFs:SetText(tostring(recCnt))
@@ -2255,36 +2664,22 @@ local function renderSetupTab(result)
       sr.crFs:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
       sr.timeFs:SetText(fmtShortDur(timeMs))
       sr.timeFs:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
-      sr.costFs:SetText(fmtCoins(netC, { creditTone = netC < 0 }))
+      sr.costFs:SetText(fmtCoins(netC, netC < 0 and C.optCreditTrue or C.optCreditFalse))
 
-      sr._onSelect = function()
-        guardedChange(sd.label .. " style", function()
-          opts.styleId = sd.id
-          opts.goldSpeed = sd.goldSpeed or 0
-          opts.afkWeight = sd.afkWeight or 0
-          opts.maxRecipes = sd.maxRecipes
-          opts.timeValueGoldPerHour = 0
-          if ForeverCraftCharDB and ForeverCraftCharDB.pinnedSegments then
-            ForeverCraftCharDB.pinnedSegments[profSlug] = nil
-          end
-        end)
-      end
+      sr._arg1 = sd
+      sr._arg2 = profSlug
+      sr._onSelect = H.selectStyle
     end
 
     sy = sy + tblH + 12
 
     local viewAltBtn = acquireButton()
     viewAltBtn:SetHeight(26)
-    viewAltBtn:SetIcon(nil)
     viewAltBtn.label:SetText("See Plan")
     viewAltBtn:SetVariant("primary")
     viewAltBtn:FitWidth(104, 24)
     viewAltBtn:SetPoint("TOPRIGHT", sec, "TOPRIGHT", -14, -sy)
-    viewAltBtn._tipTitle, viewAltBtn._tipBody = nil, nil
-    viewAltBtn._onClick = function()
-      unlockSetupTabs()
-      UI.SetTab("route")
-    end
+    viewAltBtn._onClick = H.goRoute
 
     sy = sy + 38
     sec:SetSize(w, sy)
@@ -2300,7 +2695,7 @@ end
 local function renderRouteTab(result)
   local opts = result.options
   local w = WELL_CONTENT_W
-  local y = renderInlineBanners(2)
+  local y = 2
   local profSlug = opts.profession or "tailoring"
   local faction = opts.faction or (ns.PlayerSync and ns.PlayerSync.GetPlayerFaction()) or "alliance"
   local liveSkill, liveMaxSkill = nil, nil
@@ -2309,8 +2704,7 @@ local function renderRouteTab(result)
   end
 
   -- Top row: Training Plan + human subtext explaining the swap button
-  local hdrTxt = acquireText()
-  setFontSize(hdrTxt, 13)
+  local hdrTxt = acquireText(13)
   hdrTxt:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
   hdrTxt:SetPoint("TOPLEFT", 2, -y)
   hdrTxt:SetText("Training Plan")
@@ -2319,20 +2713,17 @@ local function renderRouteTab(result)
   if #pinnedSegs > 0 then
     local rstBtn = acquireButton()
     rstBtn:SetHeight(20)
-    rstBtn:SetIcon(nil)
     rstBtn.label:SetText("Reset swaps")
     rstBtn:SetVariant("secondary")
     rstBtn:FitWidth(84, 16)
     rstBtn:SetPoint("TOPRIGHT", widgets.scrollChild, "TOPLEFT", w, -y + 2)
     rstBtn._tipTitle = "Reset Swaps"
     rstBtn._tipBody = "Restore all manually swapped steps back to the default plan."
-    rstBtn._onClick = function()
-      if ns.ClearPinnedSegments then ns.ClearPinnedSegments(profSlug) end
-    end
+    rstBtn._arg1 = profSlug
+    rstBtn._onClick = H.resetSwaps
   end
 
-  local subHint = acquireText()
-  setFontSize(subHint, 10.5)
+  local subHint = acquireText(10.5)
   subHint:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
   subHint:SetPoint("TOPLEFT", 2, -(y + 19))
   subHint:SetWidth(w - 4)
@@ -2366,7 +2757,7 @@ local function renderRouteTab(result)
       slat:SetSize(w, 48)
       slat:SetPoint("TOPLEFT", 0, -y)
       if isHighlighted then
-        stylePanel(slat, C.bgTrainer, { 0.83, 0.68, 0.30, 0.50 })
+        stylePanel(slat, C.bgTrainer, C.borderTrainerHi)
       else
         stylePanel(slat, C.bgSlat, C.borderSubtle)
       end
@@ -2376,19 +2767,9 @@ local function renderRouteTab(result)
       ic:SetPoint("LEFT", slat, "LEFT", 9, 0)
       stylePanel(ic, C.bgWell, isHighlighted and C.borderGold or C.borderBronze)
       ic.tex:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
-      ic._onEnter = function(self)
-        local lines = { tr.name .. " — " .. (tr.zone or "") .. (tr.coords and (" (" .. tr.coords .. ")") or "") }
-        if act.plan and act.plan.routeText then
-          lines[#lines + 1] = { act.plan.routeText, 0.65, 0.85, 0.98 }
-        elseif act.plan and act.plan.isSameZone then
-          lines[#lines + 1] = { "You are already in this city.", 0.35, 0.88, 0.45 }
-        end
-        if tr.travelTip then
-          lines[#lines + 1] = { tr.travelTip, 0.35, 0.88, 0.45 }
-        end
-        setTooltip(self, "Train " .. act.tierLabel .. " " .. act.profName, lines)
-      end
-      ic._onClick = nil
+      ic._arg1 = act
+      ic._arg2 = tr
+      setIconHandlers(ic, H.enterTrainerIcon, nil)
 
       local mapBtn = acquireButton()
       mapBtn:SetHeight(21)
@@ -2398,14 +2779,13 @@ local function renderRouteTab(result)
       local mw = mapBtn:FitWidth(86, 16)
       mapBtn:SetPoint("RIGHT", slat, "RIGHT", -9, 0)
       mapBtn._tipTitle = tr.name
-      mapBtn._tipBody = (act.plan and act.plan.routeText) or (tr.zone .. (tr.coords and (" (" .. tr.coords .. ")") or ""))
-      mapBtn._onClick = function()
-        pinTrainerAndTrack(tr, faction)
-      end
+      mapBtn._tipBody = (act.plan and act.plan.routeText) or ((tr.zone or "") .. (tr.coords and (" (" .. tr.coords .. ")") or ""))
+      mapBtn._arg1 = tr
+      mapBtn._arg2 = faction
+      mapBtn._onClick = H.pinTrainer
 
       local textW = w - 52 - mw - 14
-      local l1 = acquireText()
-      setFontSize(l1, 12)
+      local l1 = acquireText(12)
       l1:SetPoint("TOPLEFT", slat, "TOPLEFT", 46, -9)
       l1:SetWidth(textW)
       l1:SetWordWrap(false)
@@ -2413,8 +2793,7 @@ local function renderRouteTab(result)
       local sHex = string.format("|cff%02x%02x%02x", math.floor(statCol[1] * 255), math.floor(statCol[2] * 255), math.floor(statCol[3] * 255))
       l1:SetText(string.format("%sTrain %s %s|r %s· %s|r", titleHex, act.tierLabel, act.profName, sHex, statTxt))
 
-      local l2 = acquireText()
-      setFontSize(l2, 10.5)
+      local l2 = acquireText(10.5)
       l2:SetPoint("TOPLEFT", slat, "TOPLEFT", 46, -26)
       l2:SetWidth(textW)
       l2:SetWordWrap(false)
@@ -2431,7 +2810,7 @@ local function renderRouteTab(result)
       local statTxt, statCol
       if item.isBuy then
         statTxt = (st.sourceType == "vendor_pattern") and "Vendor pattern" or "Buy on AH"
-        statCol = { 0.847, 0.718, 0.294 }
+        statCol = C.textBuyTag
       else
         statTxt, statCol = trainStatus(st.recipeMinSkill or st.fromSkill, liveSkill or opts.fromSkill, item.done)
       end
@@ -2440,7 +2819,7 @@ local function renderRouteTab(result)
       slat:SetSize(w, 42)
       slat:SetPoint("TOPLEFT", 0, -y)
       if isHighlighted then
-        stylePanel(slat, C.bgTrainer, { 0.83, 0.68, 0.30, 0.50 })
+        stylePanel(slat, C.bgTrainer, C.borderTrainerHi)
       else
         stylePanel(slat, C.bgSlat, C.borderSubtle)
       end
@@ -2450,8 +2829,6 @@ local function renderRouteTab(result)
       ic:SetPoint("LEFT", slat, "LEFT", 10, 0)
       stylePanel(ic, C.bgWell, isHighlighted and C.borderGold or C.borderBronze)
       ic.tex:SetTexture("Interface\\Icons\\INV_Misc_Note_01")
-      ic._onEnter = nil
-      ic._onClick = nil
 
       local rightSpace = 10
       if tr and tr.coords and tr.coords ~= "" then
@@ -2463,16 +2840,15 @@ local function renderRouteTab(result)
         local mw = mapBtn:FitWidth(86, 16)
         mapBtn:SetPoint("RIGHT", slat, "RIGHT", -9, 0)
         mapBtn._tipTitle = tr.name
-        mapBtn._tipBody = tr.zone .. " (" .. tr.coords .. ")"
-        mapBtn._onClick = function()
-          pinTrainerAndTrack(tr, faction)
-        end
+        mapBtn._tipBody = (tr.zone or "") .. " (" .. tr.coords .. ")"
+        mapBtn._arg1 = tr
+        mapBtn._arg2 = faction
+        mapBtn._onClick = H.pinTrainer
         rightSpace = mw + 16
       end
 
       local textW = w - 46 - rightSpace
-      local l1 = acquireText()
-      setFontSize(l1, 11.5)
+      local l1 = acquireText(11.5)
       l1:SetPoint("TOPLEFT", slat, "TOPLEFT", 42, -7)
       l1:SetWidth(textW)
       l1:SetWordWrap(false)
@@ -2480,8 +2856,7 @@ local function renderRouteTab(result)
       local sHex = string.format("|cff%02x%02x%02x", math.floor(statCol[1] * 255), math.floor(statCol[2] * 255), math.floor(statCol[3] * 255))
       l1:SetText(string.format("%s%s %s|r %s· %s|r", titleHex, item.isBuy and "Buy" or "Learn", st.recipeName, sHex, statTxt))
 
-      local l2 = acquireText()
-      setFontSize(l2, 10)
+      local l2 = acquireText(10)
       l2:SetPoint("TOPLEFT", slat, "TOPLEFT", 42, -23)
       l2:SetWidth(textW)
       l2:SetWordWrap(false)
@@ -2524,7 +2899,7 @@ local function renderRouteTab(result)
       local slat = acquireBoxFrame()
       slat:SetSize(w, slatH)
       slat:SetPoint("TOPLEFT", 0, -y)
-      stylePanel(slat, isHighlighted and C.bgActive or C.bgSlat, isHighlighted and { 0.80, 0.635, 0.29, 0.55 } or C.borderSubtle)
+      stylePanel(slat, isHighlighted and C.bgActive or C.bgSlat, isHighlighted and C.borderActiveSlat or C.borderSubtle)
 
       -- Left icon
       local ic = acquireIconBox()
@@ -2532,29 +2907,11 @@ local function renderRouteTab(result)
       ic:SetPoint("TOPLEFT", slat, "TOPLEFT", 9, -10)
       stylePanel(ic, C.bgWell, (qual == 2) and C.borderGreen or C.borderBronze)
       ic.tex:SetTexture(getRecipeIcon(profSlug, st.recipeId, st.resultItemId))
-      ic._onEnter = function(self)
-        local lines = {
-          string.format("Skill %d-%d · %dx · %s", st.fromSkill, st.toSkill, st.crafts or 1, fmtShortDur(st.craftTimeMs)),
-        }
-        for mi = 1, #(st.materials or {}) do
-          local m = st.materials[mi]
-          lines[#lines + 1] = string.format("  %dx %s", m.totalCount or ((st.crafts or 1) * (m.countPerCraft or 1)), m.name or "Material")
-        end
-        if st.resaleCredit and st.resaleCredit > 0 then
-          local tag = (st.resaleSource == "de") and "Disenchant" or ((st.resaleSource == "ah") and "AH Resale" or "Vendor sell-back")
-          lines[#lines + 1] = { tag .. ": -" .. fmtPlain(st.resaleCredit), 0.24, 0.88, 0.24 }
-        end
-        setTooltip(self, st.recipeName, lines)
-      end
-      ic._onClick = function()
-        if ns.PlayerSync then
-          ns.PlayerSync.SelectTradeSkillByName(st.recipeName, st.recipeId)
-        end
-      end
+      ic._arg1 = st
+      setIconHandlers(ic, H.enterCraftIcon, H.selectRecipe)
 
       -- Right: Net Cost + Swap Button
-      local costFs = acquireText()
-      setFontSize(costFs, 11.5)
+      local costFs = acquireText(11.5)
       costFs:SetJustifyH("RIGHT")
       costFs:SetWidth(72)
       costFs:SetWordWrap(false)
@@ -2562,7 +2919,8 @@ local function renderRouteTab(result)
       if st.resaleSource == "intermediate" and (st.netCost or 0) == 0 then
         costFs:SetText("|cff3ee03eFree|r")
       else
-        costFs:SetText(fmtCoins(st.netCost, { creditTone = (st.netCost or 0) < 0 }))
+        local nc = st.netCost or 0
+        costFs:SetText(fmtCoins(nc, nc < 0 and C.optCreditTrue or C.optCreditFalse))
       end
 
       local rightUsed = 86
@@ -2576,58 +2934,54 @@ local function renderRouteTab(result)
         swBtn:SetPoint("TOPRIGHT", slat, "TOPRIGHT", -86, -13)
         swBtn._tipTitle = string.format("Alternatives (%d-%d)", st.fromSkill, st.toSkill)
         swBtn._tipBody = string.format("Compare %d alternative %s for this bracket.", #alts, #alts == 1 and "recipe" or "recipes")
-        swBtn._onClick = function()
-          state.openAltKey = altOpen and nil or item.key
-          rerenderNow()
-        end
+        swBtn._arg1 = item.key
+        swBtn._onClick = H.toggleAlt
         rightUsed = 92 + swW
       end
 
       local textW = w - 46 - rightUsed
-      local l1 = acquireText()
-      setFontSize(l1, 12)
+      local l1 = acquireText(12)
       l1:SetPoint("TOPLEFT", slat, "TOPLEFT", 46, -9)
       l1:SetWidth(textW)
       l1:SetWordWrap(false)
       l1:SetText(string.format("%s%d. %s|r", qualityHex(qual), item.num, st.recipeName))
 
-      -- Subtitle + per-item recovery cue (clickable violet DE when DE wins, or calm Vendor cue)
+      -- Subtitle + per-item recovery cue (clamped so rcvBtn never overlaps swBtn/costFs)
       local baseSub = string.format("%d-%d · %dx · %s", st.fromSkill, st.toSkill, st.crafts or 1, fmtShortDur(st.craftTimeMs))
       local canFlipRec = (not isMarginal) and includeDe and includeVend and (vendorUnit > 0) and (deUnit > 0) and st.resultItemId ~= nil
 
-      local l2 = acquireText()
-      setFontSize(l2, 10.5)
+      local l2 = acquireText(10.5)
       l2:SetPoint("TOPLEFT", slat, "TOPLEFT", 46, -26)
       l2:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
       l2:SetWordWrap(false)
 
       if canFlipRec then
-        l2:SetWidth(0)
-        l2:SetText(baseSub .. " ·")
-
         local rcvBtn = acquireButton()
         rcvBtn:SetHeight(16)
-        rcvBtn:SetIcon(nil)
         local isDeMode = (st.resaleSource == "de")
         local rcvLabel = isDeMode and ("DE " .. fmtPlain(deUnit)) or ("Vendor " .. fmtPlain(vendorUnit))
         rcvBtn.label:SetText(rcvLabel)
         setFontSize(rcvBtn.label, 10.5)
+        rcvBtn._linkColor = isDeMode and C.textViolet or C.textGoldVend
         rcvBtn:SetVariant("link")
-        if isDeMode then
-          rcvBtn.label:SetTextColor(C.textViolet[1], C.textViolet[2], C.textViolet[3])
-        else
-          rcvBtn.label:SetTextColor(0.847, 0.729, 0.306)
-        end
-        rcvBtn:FitWidth(46, 6)
+        local rcvW = rcvBtn:FitWidth(46, 6)
+
+        local l2Text = baseSub .. " ·"
+        local maxL2W = math.max(60, textW - rcvW - 6)
+        l2:SetText(l2Text)
+        local rawL2W = (l2.GetUnboundedStringWidth and l2:GetUnboundedStringWidth())
+          or (l2.GetStringWidth and l2:GetStringWidth())
+          or (#l2Text * 5.8)
+        local l2W = math.min(maxL2W, math.ceil(rawL2W) + 2)
+        l2:SetWidth(l2W)
+
         rcvBtn:SetPoint("LEFT", l2, "RIGHT", 3, 0)
         rcvBtn._tipTitle = "Crafted Item Value (" .. st.recipeName .. ")"
         rcvBtn._tipBody = string.format("Disenchant: %s ea · Vendor: %s ea\nClick to switch between Disenchant and Vendor for this item.", fmtPlain(deUnit), fmtPlain(vendorUnit))
-        rcvBtn._onClick = function()
-          local nextMode = isDeMode and "vendor" or "de"
-          if ns.SetItemDisposition then
-            ns.SetItemDisposition(st.resultItemId, nextMode, st.recipeName)
-          end
-        end
+        rcvBtn._arg1 = st.resultItemId
+        rcvBtn._arg2 = isDeMode and "vendor" or "de"
+        rcvBtn._arg3 = st.recipeName
+        rcvBtn._onClick = H.setDisp
       else
         local suffix = ""
         if not isMarginal then
@@ -2647,42 +3001,43 @@ local function renderRouteTab(result)
 
       local innerY = 48
 
-      -- Marginal close-call inline picker (Vendor vs Disenchant)
+      -- Marginal close-call inline picker (Vendor vs Disenchant) — anchored right-to-left with zero overlap!
       if isMarginal then
         local mDiv = acquireDivider()
         mDiv:SetPoint("TOPLEFT", slat, "TOPLEFT", 10, -innerY)
         mDiv:SetWidth(w - 20)
         mDiv:SetColorTexture(0.51, 0.45, 0.36, 0.25)
 
-        local mLbl = acquireText()
-        setFontSize(mLbl, 10.5)
-        mLbl:SetTextColor(0.784, 0.706, 0.549)
-        mLbl:SetPoint("TOPLEFT", slat, "TOPLEFT", 10, -(innerY + 8))
-        mLbl:SetText("Close call — pick for this item:")
-
         local dePick = acquireButton()
         dePick:SetHeight(20)
-        dePick:SetIcon(nil)
-        dePick.label:SetText("Disenchant · " .. fmtPlain(deUnit))
+        dePick.label:SetText("DE · " .. fmtPlain(deUnit))
         dePick:SetVariant((st.resaleSource == "de") and "active" or "secondary")
-        dePick:FitWidth(94, 14)
+        local deW = dePick:FitWidth(72, 14)
         dePick:SetPoint("TOPRIGHT", slat, "TOPRIGHT", -10, -(innerY + 5))
-        dePick._tipTitle, dePick._tipBody = nil, nil
-        dePick._onClick = function()
-          if ns.SetItemDisposition then ns.SetItemDisposition(st.resultItemId, "de", st.recipeName) end
-        end
+        dePick._arg1 = st.resultItemId
+        dePick._arg2 = "de"
+        dePick._arg3 = st.recipeName
+        dePick._onClick = H.setDisp
 
         local vendPick = acquireButton()
         vendPick:SetHeight(20)
-        vendPick:SetIcon(nil)
         vendPick.label:SetText("Vendor · " .. fmtPlain(vendorUnit))
         vendPick:SetVariant((st.resaleSource ~= "de") and "active" or "secondary")
-        vendPick:FitWidth(82, 14)
+        local vW = vendPick:FitWidth(78, 14)
         vendPick:SetPoint("RIGHT", dePick, "LEFT", -6, 0)
-        vendPick._tipTitle, vendPick._tipBody = nil, nil
-        vendPick._onClick = function()
-          if ns.SetItemDisposition then ns.SetItemDisposition(st.resultItemId, "vendor", st.recipeName) end
-        end
+        vendPick._arg1 = st.resultItemId
+        vendPick._arg2 = "vendor"
+        vendPick._arg3 = st.recipeName
+        vendPick._onClick = H.setDisp
+
+        local mLblW = math.max(60, w - 20 - deW - vW - 14)
+        local mLbl = acquireText(10.5)
+        mLbl:SetTextColor(C.textMarginal[1], C.textMarginal[2], C.textMarginal[3])
+        mLbl:SetPoint("TOPLEFT", slat, "TOPLEFT", 10, -(innerY + 8))
+        mLbl:SetPoint("RIGHT", vendPick, "LEFT", -8, 0)
+        mLbl:SetWidth(mLblW)
+        mLbl:SetWordWrap(false)
+        mLbl:SetText("Close call — pick:")
 
         innerY = innerY + 30
       end
@@ -2693,14 +3048,14 @@ local function renderRouteTab(result)
         local trench = acquireBoxFrame(2)
         trench:SetSize(w - 16, trenchH)
         trench:SetPoint("TOPLEFT", slat, "TOPLEFT", 8, -(innerY + 2))
-        stylePanel(trench, C.bgTrench, { 0.16, 0.13, 0.095, 1 })
+        stylePanel(trench, C.bgTrench, C.borderTrench)
 
         for aIdx = 1, #alts do
           local alt = alts[aIdx]
           local aRow = acquireBoxFrame(3)
           aRow:SetSize(w - 28, 38)
           aRow:SetPoint("TOPLEFT", trench, "TOPLEFT", 6, -(4 + (aIdx - 1) * 42))
-          stylePanel(aRow, { 0.095, 0.072, 0.052, 0.72 }, { 0, 0, 0, 0 })
+          stylePanel(aRow, C.bgAltRow, C.transparent)
 
           local aQual = getRecipeQuality(profSlug, alt.recipeId)
           local aIc = acquireIconBox()
@@ -2708,37 +3063,28 @@ local function renderRouteTab(result)
           aIc:SetPoint("LEFT", aRow, "LEFT", 6, 0)
           stylePanel(aIc, C.bgWell, (aQual == 2) and C.borderGreen or C.borderBronze)
           aIc.tex:SetTexture(getRecipeIcon(profSlug, alt.recipeId, nil))
-          aIc._onEnter = function(self)
-            setTooltip(self, alt.recipeName, string.format("Skill %d-%d · %dx · %s · Est. %s", alt.fromSkill, alt.toSkill, alt.crafts or 1, fmtShortDur(alt.craftTimeMs), fmtPlain(alt.netCost)))
-          end
-          aIc._onClick = nil
+          aIc._arg1 = alt
+          setIconHandlers(aIc, H.enterAltIcon, nil)
 
           local useBtn = acquireButton()
           useBtn:SetHeight(20)
-          useBtn:SetIcon(nil)
           useBtn.label:SetText("Use")
           useBtn:SetVariant("primary")
           useBtn:SetWidth(46)
           useBtn:SetPoint("RIGHT", aRow, "RIGHT", -6, 0)
           useBtn._tipTitle = "Swap to " .. alt.recipeName
           useBtn._tipBody = string.format("Pin %s for skill %d-%d.", alt.recipeName, alt.fromSkill, alt.toSkill)
-          useBtn._onClick = function()
-            state.openAltKey = nil
-            if ns.PinStepAlternative then
-              ns.PinStepAlternative(alt)
-            end
-          end
+          useBtn._arg1 = alt
+          useBtn._onClick = H.pinAlt
 
           local aTextW = w - 28 - 94
-          local aL1 = acquireText()
-          setFontSize(aL1, 11.5)
+          local aL1 = acquireText(11.5)
           aL1:SetPoint("TOPLEFT", aRow, "TOPLEFT", 38, -5)
           aL1:SetWidth(aTextW)
           aL1:SetWordWrap(false)
           aL1:SetText(qualityHex(aQual) .. alt.recipeName .. "|r")
 
-          local aL2 = acquireText()
-          setFontSize(aL2, 10)
+          local aL2 = acquireText(10)
           aL2:SetPoint("TOPLEFT", aRow, "TOPLEFT", 38, -21)
           aL2:SetWidth(aTextW)
           aL2:SetWordWrap(false)
@@ -2756,16 +3102,14 @@ local function renderRouteTab(result)
   local displayNet = opts.useBags and (t.outOfPocketNet or t.netCost or 0) or (t.netCost or 0)
   widgets.footerLeft:SetText(string.format(
     "|cffebe3d3Net:|r %s  |cff9e988e· %d crafts · %s|r",
-    fmtCoins(displayNet, { creditTone = displayNet < 0 }),
+    fmtCoins(displayNet, displayNet < 0 and C.optCreditTrue or C.optCreditFalse),
     t.totalCrafts or 0,
     fmtShortDur(t.estimatedCraftTimeMs or 0)
   ))
   widgets.footerBtn.label:SetText("Go to Shopping")
   widgets.footerBtn:SetVariant("primary")
   widgets.footerBtn:FitWidth(122, 24)
-  widgets.footerBtn._onClick = function()
-    UI.SetTab("shopping")
-  end
+  widgets.footerBtn._onClick = H.goShopping
 
   return y, true
 end
@@ -2777,7 +3121,7 @@ local function renderShoppingTab(result)
   local opts = result.options
   local savedOpts = getOpts() or {}
   local w = WELL_CONTENT_W
-  local y = renderInlineBanners(2)
+  local y = 2
   local profSlug = opts.profession or "tailoring"
   local faction = opts.faction or (ns.PlayerSync and ns.PlayerSync.GetPlayerFaction()) or "alliance"
   local liveSkill, liveMaxSkill = nil, nil
@@ -2785,10 +3129,10 @@ local function renderShoppingTab(result)
     liveSkill, liveMaxSkill = ns.PlayerSync.GetProfessionSkill(profSlug)
   end
   local atAH = ns.PriceSource and ns.PriceSource.IsAuctionHouseOpen and ns.PriceSource.IsAuctionHouseOpen() or false
+  local liveOwnedMap = ns.PlayerSync and ns.PlayerSync.GetOwnedCounts and ns.PlayerSync.GetOwnedCounts(opts.useAlts == true) or nil
 
   -- Top Row: Shopping List + Lock badge + Buy All Now / Buy Underway toggle
-  local title = acquireText()
-  setFontSize(title, 13)
+  local title = acquireText(13)
   title:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
   title:SetPoint("TOPLEFT", 2, -y)
   title:SetText("Shopping List")
@@ -2798,34 +3142,27 @@ local function renderShoppingTab(result)
 
   local underBtn = acquireButton()
   underBtn:SetHeight(21)
-  underBtn:SetIcon(nil)
   underBtn.label:SetText("Buy Underway")
   underBtn:SetVariant(isUnderway and "active" or "secondary")
-  local uw = underBtn:FitWidth(86, 16)
+  underBtn:FitWidth(86, 16)
   underBtn:SetPoint("TOPRIGHT", widgets.scrollChild, "TOPLEFT", w, -y + 2)
   underBtn._tipTitle = "Buy Underway (Bag-Safe Phases)"
   underBtn._tipBody = "Split your shopping list into trainer-cap & bag-safe batches."
-  underBtn._onClick = function()
-    if ns.SetCashflowBudget then ns.SetCashflowBudget(-1) end
-  end
+  underBtn._onClick = H.buyUnderway
 
   local allBtn = acquireButton()
   allBtn:SetHeight(21)
-  allBtn:SetIcon(nil)
   allBtn.label:SetText("Buy All Now")
   allBtn:SetVariant((not isUnderway) and "active" or "secondary")
   allBtn:FitWidth(80, 16)
   allBtn:SetPoint("RIGHT", underBtn, "LEFT", -5, 0)
   allBtn._tipTitle = "Buy All Now"
   allBtn._tipBody = "Single combined shopping list for the entire route."
-  allBtn._onClick = function()
-    if ns.SetCashflowBudget then ns.SetCashflowBudget(0) end
-  end
+  allBtn._onClick = H.buyAllNow
 
   local isLocked = ns.IsRouteLocked and ns.IsRouteLocked(profSlug) or false
   local lockBtn = acquireButton()
   lockBtn:SetHeight(21)
-  lockBtn:SetIcon(nil)
   lockBtn.label:SetText(isLocked and "Locked" or "Lock")
   lockBtn:SetVariant(isLocked and "active" or "secondary")
   lockBtn:FitWidth(46, 14)
@@ -2834,21 +3171,16 @@ local function renderShoppingTab(result)
   lockBtn._tipBody = isLocked
     and "Your recipe steps & shopping list are frozen to protect bought mats. Click to unlock."
     or "Freeze your route before buying materials so scans or tweaks never change your list."
-  lockBtn._onClick = function()
-    if isLocked then
-      if ns.RequestUnlockRoute then ns.RequestUnlockRoute() end
-    else
-      if ns.LockCurrentRoute then ns.LockCurrentRoute("manual") end
-    end
-  end
+  lockBtn._arg1 = isLocked
+  lockBtn._onClick = H.toggleLock
 
   y = y + 28
 
   -- Phase pills when Buy Underway produced > 1 phase
   local plan = result.phasePlan
-  local activePhase, activePhaseIdx, totalPhases = nil, 1, 1
+  local _, activePhaseIdx = nil, 1
   if ns.GetActivePhase then
-    activePhase, activePhaseIdx, totalPhases = ns.GetActivePhase(result)
+    _, activePhaseIdx = ns.GetActivePhase(result)
   end
   if plan and plan.phases and #plan.phases > 1 then
     local px = 0
@@ -2856,7 +3188,6 @@ local function renderShoppingTab(result)
       local ph = plan.phases[pi]
       local pBtn = acquireButton()
       pBtn:SetHeight(20)
-      pBtn:SetIcon(nil)
       pBtn.label:SetText(string.format("P%d: %d-%d", pi, ph.fromSkill, ph.toSkill))
       pBtn:SetVariant(pi == activePhaseIdx and "active" or "secondary")
       local pw = pBtn:FitWidth(62, 12)
@@ -2867,9 +3198,8 @@ local function renderShoppingTab(result)
       pBtn:SetPoint("TOPLEFT", px, -y)
       pBtn._tipTitle = "Phase " .. tostring(pi)
       pBtn._tipBody = string.format("Skills %d-%d · Spend ~%s · Sell back ~%s", ph.fromSkill, ph.toSkill, fmtPlain(ph.spendCopper), fmtPlain(ph.sellBackCopper))
-      pBtn._onClick = function()
-        if ns.SetActivePhase then ns.SetActivePhase(pi) end
-      end
+      pBtn._arg1 = pi
+      pBtn._onClick = H.selectPhase
       px = px + pw + 4
     end
     y = y + 26
@@ -2885,7 +3215,7 @@ local function renderShoppingTab(result)
     local remCost = 0
     for i = 1, #list do
       local it = list[i]
-      local eff = ns.GetEffectiveShoppingItem and ns.GetEffectiveShoppingItem(it) or {
+      local eff = ns.GetEffectiveShoppingItem and ns.GetEffectiveShoppingItem(it, liveOwnedMap) or {
         itemId = it.itemId, name = it.name, source = it.source, unitPrice = it.unitPrice or 0,
         isPattern = it.isPattern, owned = it.owned or 0, inMail = 0, extraQty = 0,
         needed = it.quantity or 0, have = opts.useBags and (it.owned or 0) or 0,
@@ -2908,8 +3238,7 @@ local function renderShoppingTab(result)
   local function renderShopRows(sec, syStart, entries, isAH)
     local sy = syStart
     if #entries == 0 then
-      local empty = acquireText()
-      setFontSize(empty, 11)
+      local empty = acquireText(11)
       empty:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
       empty:SetPoint("TOPLEFT", sec, "TOPLEFT", 12, -sy)
       empty:SetText(isAH and "No Auction House items needed for this route." or "No vendor trade supplies needed.")
@@ -2929,14 +3258,10 @@ local function renderShoppingTab(result)
       local row = acquireClickableRow()
       row:SetSize(w - 26, 30)
       row:SetPoint("TOPLEFT", listBox, "TOPLEFT", 1, -(idx - 1) * 30)
-      row._baseBg = (idx % 2 == 1) and { 0.105, 0.080, 0.056, 0.55 } or C.bgWell
-      row._baseBd = { 0, 0, 0, 0 }
+      row._baseBg = (idx % 2 == 1) and C.bgRowStripe or C.bgWell
+      row._baseBd = C.transparent
       row._hoverBg = C.bgHover
-      row._hoverBd = { 0, 0, 0, 0 }
-      row._baseAlpha = 1
-      row._hoverAlpha = 1
-      row:SetAlpha(1)
-      row.leftAccent:Hide()
+      row._hoverBd = C.transparent
       stylePanel(row, row._baseBg, row._baseBd)
 
       local ic = acquireIconBox()
@@ -2944,13 +3269,10 @@ local function renderShoppingTab(result)
       ic:SetPoint("LEFT", row, "LEFT", 7, 0)
       stylePanel(ic, C.bgWell, (eff.isDone or it.isPattern) and C.borderGreen or C.borderBronze)
       ic.tex:SetTexture(getItemIconSafe(it.itemId, "Interface\\Icons\\INV_Misc_Coin_02"))
-      ic._onEnter = nil
-      ic._onClick = nil
 
       local rightActionW = 64
       if eff.isDone then
-        local stFs = acquireText()
-        setFontSize(stFs, 10.5)
+        local stFs = acquireText(10.5)
         stFs:SetJustifyH("RIGHT")
         stFs:SetWidth(58)
         stFs:SetPoint("RIGHT", row, "RIGHT", -8, 0)
@@ -2965,20 +3287,17 @@ local function renderShoppingTab(result)
       else
         local bBtn = acquireButton()
         bBtn:SetHeight(19)
-        bBtn:SetIcon(nil)
         bBtn.label:SetText("Bought")
         bBtn:SetVariant("secondary")
         bBtn:SetWidth(56)
         bBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0)
         bBtn._tipTitle = "Mark as Bought"
         bBtn._tipBody = "Sign off this item manually (also auto-locks your route)."
-        bBtn._onClick = function()
-          if ns.ToggleManualCheck then ns.ToggleManualCheck(it.itemId) end
-        end
+        bBtn._arg1 = it.itemId
+        bBtn._onClick = H.toggleManualCheck
       end
 
-      local qtyFs = acquireText()
-      setFontSize(qtyFs, 10.5)
+      local qtyFs = acquireText(10.5)
       qtyFs:SetJustifyH("RIGHT")
       qtyFs:SetWidth(114)
       qtyFs:SetWordWrap(false)
@@ -2991,9 +3310,9 @@ local function renderShoppingTab(result)
         qtyFs:SetText(string.format("%d/%d · %s", eff.have, eff.needed, fmtPlain(eff.remainingCost)))
       end
 
-      local nameFs = acquireText()
-      setFontSize(nameFs, 11.5)
+      local nameFs = acquireText(11.5)
       nameFs:SetPoint("LEFT", ic, "RIGHT", 7, 0)
+      nameFs:SetPoint("RIGHT", qtyFs, "LEFT", -6, 0)
       nameFs:SetWidth(w - 26 - 36 - rightActionW - 122)
       nameFs:SetWordWrap(false)
       if eff.isDone then
@@ -3005,36 +3324,12 @@ local function renderShoppingTab(result)
       end
       nameFs:SetText(it.name or ("Item " .. tostring(it.itemId)))
 
-      row._onEnter = function(self)
-        local lines = {
-          string.format("%s · %s each", isAH and "Auction House" or "Vendor", fmtPlain(it.unitPrice)),
-          string.format("Owned: %d  |  In Mail: %d  |  Need: %d", eff.owned, eff.inMail, eff.needed),
-        }
-        if ns.PlayerSync and ns.PlayerSync.GetAltBreakdown then
-          local alts = ns.PlayerSync.GetAltBreakdown(it.itemId)
-          if alts and #alts > 0 then
-            local aParts = {}
-            for ai = 1, math.min(4, #alts) do
-              aParts[#aParts + 1] = string.format("%s (%d)", alts[ai].name, alts[ai].count)
-            end
-            lines[#lines + 1] = { "On alts: " .. table.concat(aParts, ", "), 0.55, 0.85, 0.98 }
-          end
-        end
-        if isAH then
-          lines[#lines + 1] = { atAH and "Left-click: search in Auction House" or "Open Auction House to search", 0.95, 0.79, 0.36 }
-        end
-        lines[#lines + 1] = { "Right-click or Shift-click: toggle bought", 0.65, 0.63, 0.60 }
-        setTooltip(self, it.name, lines, "ANCHOR_RIGHT")
-      end
-      row._onClick = function(_, mouseBtn)
-        if mouseBtn == "RightButton" or (IsShiftKeyDown and IsShiftKeyDown()) then
-          if ns.ToggleManualCheck then ns.ToggleManualCheck(it.itemId) end
-          return
-        end
-        if isAH and atAH and ns.PriceSource and ns.PriceSource.SearchItemInAH then
-          ns.PriceSource.SearchItemInAH(it.name, it.itemId)
-        end
-      end
+      row._arg1 = it
+      row._arg2 = eff
+      row._arg3 = isAH
+      row._arg4 = atAH
+      row._onEnter = H.enterShopRow
+      row._onClick = H.clickShopRow
     end
 
     return sy + listH + 8
@@ -3046,8 +3341,7 @@ local function renderShoppingTab(result)
   stylePanel(ahSec, C.bgSection, C.borderSubtle)
 
   local ahY = 10
-  local ahTitle = acquireText()
-  setFontSize(ahTitle, 12)
+  local ahTitle = acquireText(12)
   ahTitle:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
   ahTitle:SetPoint("TOPLEFT", ahSec, "TOPLEFT", 12, -ahY)
   ahTitle:SetText("Auction House")
@@ -3056,34 +3350,27 @@ local function renderShoppingTab(result)
   if atAH and ahNeedCopper > 0 then
     local drawerBtn = acquireButton()
     drawerBtn:SetHeight(20)
-    drawerBtn:SetIcon(nil)
     drawerBtn.label:SetText("Open AH Drawer")
     drawerBtn:SetVariant("primary")
     local dw = drawerBtn:FitWidth(104, 16)
     drawerBtn:SetPoint("TOPRIGHT", ahSec, "TOPRIGHT", ahRightX, -ahY + 2)
     drawerBtn._tipTitle = "Auction House Click-Buy Drawer"
     drawerBtn._tipBody = "Opens the docked Buy List right next to the Auction House for fast 2-click commodity purchases."
-    drawerBtn._onClick = function()
-      if ns.AHDrawer and ns.AHDrawer.Open then ns.AHDrawer.Open() end
-    end
-    ahRightX = ahRightX - dw - 8
-  elseif ns.HasShoppingOverrides and ns.HasShoppingOverrides() then
+    drawerBtn._onClick = H.openAHDrawer
+    ahRightX = ahRightX - dw - 6
+  end
+  if ns.HasShoppingOverrides and ns.HasShoppingOverrides() then
     local rstShop = acquireButton()
     rstShop:SetHeight(19)
-    rstShop:SetIcon(nil)
     rstShop.label:SetText("Reset checks")
     rstShop:SetVariant("secondary")
     local rw = rstShop:FitWidth(78, 12)
     rstShop:SetPoint("TOPRIGHT", ahSec, "TOPRIGHT", ahRightX, -ahY + 2)
-    rstShop._tipTitle, rstShop._tipBody = nil, nil
-    rstShop._onClick = function()
-      if ns.ClearManualChecks then ns.ClearManualChecks() end
-    end
-    ahRightX = ahRightX - rw - 8
+    rstShop._onClick = H.clearManualChecks
+    ahRightX = ahRightX - rw - 6
   end
 
-  local ahSub = acquireText()
-  setFontSize(ahSub, 11)
+  local ahSub = acquireText(11)
   ahSub:SetJustifyH("RIGHT")
   ahSub:SetPoint("TOPRIGHT", ahSec, "TOPRIGHT", ahRightX, -ahY - 1)
   if ahNeedCopper <= 0 then
@@ -3095,10 +3382,10 @@ local function renderShoppingTab(result)
   ahY = ahY + 24
   ahY = renderShopRows(ahSec, ahY, ahEntries, true)
   if not atAH and ahNeedCopper > 0 then
-    local ahHint = acquireText()
-    setFontSize(ahHint, 10)
+    local ahHint = acquireText(10)
     ahHint:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
     ahHint:SetPoint("TOPLEFT", ahSec, "TOPLEFT", 12, -ahY)
+    ahHint:SetWidth(w - 24)
     ahHint:SetText("Visit an Auctioneer to click-search rows or use the docked AH Buy Drawer.")
     ahY = ahY + 18
   end
@@ -3112,8 +3399,7 @@ local function renderShoppingTab(result)
   stylePanel(vSec, C.bgSection, C.borderSubtle)
 
   local vY = 10
-  local vTitle = acquireText()
-  setFontSize(vTitle, 12)
+  local vTitle = acquireText(12)
   vTitle:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
   vTitle:SetPoint("TOPLEFT", vSec, "TOPLEFT", 12, -vY)
   vTitle:SetText("Vendor & Trainer")
@@ -3123,23 +3409,17 @@ local function renderShoppingTab(result)
   if atMerchant and vendNeedCopper > 0 then
     local buySupBtn = acquireButton()
     buySupBtn:SetHeight(20)
-    buySupBtn:SetIcon(nil)
     buySupBtn.label:SetText("Buy Supplies")
     buySupBtn:SetVariant("primary")
     local bw = buySupBtn:FitWidth(88, 16)
     buySupBtn:SetPoint("TOPRIGHT", vSec, "TOPRIGHT", vRightX, -vY + 2)
     buySupBtn._tipTitle = "Buy Vendor Supplies"
     buySupBtn._tipBody = "Automatically purchases remaining supplies on your shopping list sold by this vendor."
-    buySupBtn._onClick = function()
-      if ns.AHDrawer and ns.AHDrawer.BuyMerchantSupplies then
-        ns.AHDrawer.BuyMerchantSupplies()
-      end
-    end
+    buySupBtn._onClick = H.buySupplies
     vRightX = vRightX - bw - 8
   end
 
-  local vSub = acquireText()
-  setFontSize(vSub, 11)
+  local vSub = acquireText(11)
   vSub:SetJustifyH("RIGHT")
   vSub:SetPoint("TOPRIGHT", vSec, "TOPRIGHT", vRightX, -vY - 1)
   if vendNeedCopper <= 0 then
@@ -3175,9 +3455,8 @@ local function renderShoppingTab(result)
     rDiv:SetColorTexture(0.26, 0.21, 0.15, 0.75)
     vY = vY + 8
 
-    local rHdr = acquireText()
-    setFontSize(rHdr, 10.5)
-    rHdr:SetTextColor(0.847, 0.718, 0.294)
+    local rHdr = acquireText(10.5)
+    rHdr:SetTextColor(C.textBuyTag[1], C.textBuyTag[2], C.textBuyTag[3])
     rHdr:SetPoint("TOPLEFT", vSec, "TOPLEFT", 12, -vY)
     rHdr:SetText("Rank-Up Trainers")
     vY = vY + 18
@@ -3196,15 +3475,13 @@ local function renderShoppingTab(result)
       local row = acquireBoxFrame(3)
       row:SetSize(w - 26, 38)
       row:SetPoint("TOPLEFT", rBox, "TOPLEFT", 1, -(ri - 1) * 38)
-      stylePanel(row, (ri % 2 == 1) and { 0.115, 0.088, 0.056, 0.60 } or C.bgWell, { 0, 0, 0, 0 })
+      stylePanel(row, (ri % 2 == 1) and C.bgRankStripe or C.bgWell, C.transparent)
 
       local ic = acquireIconBox()
       ic:SetSize(22, 22)
       ic:SetPoint("LEFT", row, "LEFT", 7, 0)
       stylePanel(ic, C.bgWell, C.borderBronze)
       ic.tex:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
-      ic._onEnter = nil
-      ic._onClick = nil
 
       local mBtn = acquireButton()
       mBtn:SetHeight(20)
@@ -3215,20 +3492,18 @@ local function renderShoppingTab(result)
       mBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0)
       mBtn._tipTitle = tr.name
       mBtn._tipBody = (act.plan and act.plan.routeText) or (tr.zone or "")
-      mBtn._onClick = function()
-        pinTrainerAndTrack(tr, faction)
-      end
+      mBtn._arg1 = tr
+      mBtn._arg2 = faction
+      mBtn._onClick = H.pinTrainer
 
       local sHex = string.format("|cff%02x%02x%02x", math.floor(statCol[1] * 255), math.floor(statCol[2] * 255), math.floor(statCol[3] * 255))
-      local rl1 = acquireText()
-      setFontSize(rl1, 11)
+      local rl1 = acquireText(11)
       rl1:SetPoint("TOPLEFT", row, "TOPLEFT", 36, -5)
       rl1:SetWidth(w - 26 - 44 - mw)
       rl1:SetWordWrap(false)
       rl1:SetText(string.format("|cffebe3d3Train %s|r %s· %s|r", act.tierLabel, sHex, statTxt))
 
-      local rl2 = acquireText()
-      setFontSize(rl2, 10)
+      local rl2 = acquireText(10)
       rl2:SetPoint("TOPLEFT", row, "TOPLEFT", 36, -20)
       rl2:SetWidth(w - 26 - 44 - mw)
       rl2:SetWordWrap(false)
@@ -3241,8 +3516,7 @@ local function renderShoppingTab(result)
   -- Recipes to Learn / Buy sub-section
   if #recipeChips > 0 then
     local primaryTr = ns.Waypoints and ns.Waypoints.GetTrainerForSkill(profSlug, faction, opts.fromSkill or 1)
-    local recHdr = acquireText()
-    setFontSize(recHdr, 11)
+    local recHdr = acquireText(11)
     recHdr:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
     recHdr:SetPoint("TOPLEFT", vSec, "TOPLEFT", 12, -vY)
     recHdr:SetText("Recipes at |cffebe3d3" .. (primaryTr and primaryTr.name or "City Trainer") .. "|r")
@@ -3253,13 +3527,15 @@ local function renderShoppingTab(result)
       tpBtn:SetIcon("Interface\\Icons\\INV_Misc_Map_01", 0.95, 0.82, 0.42)
       tpBtn.label:SetText("Show on Map")
       tpBtn:SetVariant("secondary")
-      tpBtn:FitWidth(84, 14)
+      local tpw = tpBtn:FitWidth(84, 14)
       tpBtn:SetPoint("TOPRIGHT", vSec, "TOPRIGHT", -12, -vY + 3)
       tpBtn._tipTitle = primaryTr.name
       tpBtn._tipBody = (primaryTr.zone or "") .. (primaryTr.coords and (" (" .. primaryTr.coords .. ")") or "")
-      tpBtn._onClick = function()
-        pinTrainerAndTrack(primaryTr, faction)
-      end
+      tpBtn._arg1 = primaryTr
+      tpBtn._arg2 = faction
+      tpBtn._onClick = H.pinTrainer
+      recHdr:SetWidth(w - 32 - tpw)
+      recHdr:SetWordWrap(false)
     end
     vY = vY + 24
 
@@ -3282,12 +3558,10 @@ local function renderShoppingTab(result)
       chip:SetPoint("TOPLEFT", vSec, "TOPLEFT", cx, -vY)
       chip._tipTitle = st.recipeName
       chip._tipBody = known and "Learned (click to toggle)" or "Click to mark as learned"
-      chip._onClick = function()
-        if ns.PlayerSync and ns.PlayerSync.MarkRecipeKnown then
-          ns.PlayerSync.MarkRecipeKnown(profSlug, st.recipeId, st.recipeName, not known)
-          rerenderNow()
-        end
-      end
+      chip._arg1 = profSlug
+      chip._arg2 = st
+      chip._arg3 = known
+      chip._onClick = H.toggleRecipeChip
       cx = cx + cw + 5
     end
     vY = vY + 28
@@ -3322,9 +3596,7 @@ local function renderShoppingTab(result)
   widgets.footerBtn.label:SetText("Start Crafting")
   widgets.footerBtn:SetVariant("primary")
   widgets.footerBtn:FitWidth(116, 24)
-  widgets.footerBtn._onClick = function()
-    UI.SetTab("guide")
-  end
+  widgets.footerBtn._onClick = H.goGuide
 
   return y, true
 end
@@ -3335,7 +3607,7 @@ end
 local function renderGuideTab(result)
   local opts = result.options
   local w = WELL_CONTENT_W
-  local y = renderInlineBanners(2)
+  local y = 2
   local profSlug = opts.profession or "tailoring"
   local profName = getProfName(profSlug)
   local faction = opts.faction or (ns.PlayerSync and ns.PlayerSync.GetPlayerFaction()) or "alliance"
@@ -3344,7 +3616,7 @@ local function renderGuideTab(result)
     liveSkill, liveMaxSkill = ns.PlayerSync.GetProfessionSkill(profSlug)
   end
 
-  local timeline, totalCraftSteps = buildUnifiedTimeline(result, liveSkill, liveMaxSkill)
+  local timeline = buildUnifiedTimeline(result, liveSkill, liveMaxSkill)
   local activeIdx = nil
   for i = 1, #timeline do
     if not timeline[i].done then
@@ -3365,11 +3637,8 @@ local function renderGuideTab(result)
     ic:SetPoint("TOP", box, "TOP", 0, -24)
     stylePanel(ic, C.bgWell, C.borderGold)
     ic.tex:SetTexture(getProfIcon(profSlug))
-    ic._onEnter = nil
-    ic._onClick = nil
 
-    local doneTxt = acquireText()
-    setFontSize(doneTxt, 14)
+    local doneTxt = acquireText(14)
     doneTxt:SetJustifyH("CENTER")
     doneTxt:SetWidth(w - 24)
     doneTxt:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
@@ -3378,17 +3647,11 @@ local function renderGuideTab(result)
 
     local restartBtn = acquireButton()
     restartBtn:SetHeight(26)
-    restartBtn:SetIcon(nil)
     restartBtn.label:SetText("Start Another Profession")
     restartBtn:SetVariant("primary")
     restartBtn:FitWidth(168, 24)
     restartBtn:SetPoint("TOP", doneTxt, "BOTTOM", 0, -16)
-    restartBtn._tipTitle, restartBtn._tipBody = nil, nil
-    restartBtn._onClick = function()
-      state.setupStage = 1
-      state.profChosen = false
-      UI.SetTab("setup")
-    end
+    restartBtn._onClick = H.restartProf
 
     return y + 210, false
   end
@@ -3428,12 +3691,10 @@ local function renderGuideTab(result)
       local row = acquireClickableRow()
       row:SetSize(w, 34)
       row:SetPoint("TOPLEFT", 0, -y)
-      row._baseBg = isDone and C.bgFolded or { 0.082, 0.063, 0.047, 0.72 }
+      row._baseBg = isDone and C.bgFolded or C.bgGuideIdle
       row._baseBd = C.borderDim
       row._hoverBg = C.bgHover
       row._hoverBd = C.borderBronze
-      row:SetAlpha(1)
-      row.leftAccent:Hide()
       stylePanel(row, row._baseBg, row._baseBd)
 
       local ic = acquireIconBox()
@@ -3442,15 +3703,13 @@ local function renderGuideTab(result)
       if isDone then
         ic.tex:SetVertexColor(0.55, 0.55, 0.55, 1)
       end
-      ic._onEnter = nil
-      ic._onClick = nil
 
       local leftStr, rightStr, rightCol
       if item.kind == "trainer" then
         stylePanel(ic, C.bgWell, C.borderBronze)
         ic.tex:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
         local act = item.action
-        local stT, stC = trainStatus(item.trainer.unlockSkill or act.atSkill, liveSkill or opts.fromSkill, isDone)
+        local stT = trainStatus(item.trainer.unlockSkill or act.atSkill, liveSkill or opts.fromSkill, isDone)
         leftStr = (isDone and "|cff9e988e" or "|cffdfd7c8") .. "Train " .. act.tierLabel .. " " .. act.profName .. "|r"
         rightStr = isDone and "Done" or stT
         rightCol = isDone and C.textGreen or C.textMute
@@ -3458,7 +3717,7 @@ local function renderGuideTab(result)
         stylePanel(ic, C.bgWell, C.borderBronze)
         ic.tex:SetTexture("Interface\\Icons\\INV_Misc_Note_01")
         local st = item.step
-        local stT, stC = trainStatus(st.recipeMinSkill or st.fromSkill, liveSkill or opts.fromSkill, isDone)
+        local stT = trainStatus(st.recipeMinSkill or st.fromSkill, liveSkill or opts.fromSkill, isDone)
         leftStr = (isDone and "|cff9e988e" or "|cffdfd7c8") .. (item.isBuy and "Buy " or "Learn ") .. st.recipeName .. "|r"
         rightStr = isDone and "Done" or (item.isBuy and (st.sourceType == "vendor_pattern" and "Vendor" or "Buy on AH") or stT)
         rightCol = isDone and C.textGreen or C.textMute
@@ -3472,8 +3731,7 @@ local function renderGuideTab(result)
         rightCol = isDone and C.textGreen or C.textMute
       end
 
-      local rt = acquireText()
-      setFontSize(rt, 10.5)
+      local rt = acquireText(10.5)
       rt:SetJustifyH("RIGHT")
       rt:SetWidth(118)
       rt:SetWordWrap(false)
@@ -3481,18 +3739,15 @@ local function renderGuideTab(result)
       rt:SetTextColor(rightCol[1], rightCol[2], rightCol[3])
       rt:SetText(rightStr)
 
-      local lt = acquireText()
-      setFontSize(lt, 11.5)
+      local lt = acquireText(11.5)
       lt:SetPoint("LEFT", ic, "RIGHT", 8, 0)
-      lt:SetWidth(w - 160)
+      lt:SetPoint("RIGHT", rt, "LEFT", -6, 0)
+      lt:SetWidth(w - 172)
       lt:SetWordWrap(false)
       lt:SetText(leftStr)
 
-      row._onEnter = nil
-      row._onClick = function()
-        state.peekGuideKey = (state.peekGuideKey == item.key) and nil or item.key
-        rerenderNow()
-      end
+      row._arg1 = item.key
+      row._onClick = H.peekGuide
 
       y = y + 40
 
@@ -3501,28 +3756,32 @@ local function renderGuideTab(result)
       local act = item.action
       local tr = item.trainer
       local statTxt, statCol = trainStatus(tr.unlockSkill or act.atSkill, liveSkill or opts.fromSkill, isDone)
+      local cStr = (tr.coords and tr.coords ~= "") and (" (" .. tr.coords .. ")") or ""
+      local locPlain = string.format("Visit %s in %s%s", tr.name or "Trainer", tr.zone or "", cStr)
+      local locW = w - 72
+      local locLines = math.max(1, math.ceil((#locPlain * 6.3) / locW))
+      local locExtra = math.max(0, (locLines - 1) * 14)
+
       local routeLine = (act.plan and not act.plan.isSameZone and act.plan.routeText and act.plan.routeText ~= "") and act.plan.routeText or nil
       local routeH = 0
       if routeLine then
-        local approxLines = math.max(1, math.ceil(#routeLine / 64))
-        routeH = approxLines * 14 + 8
+        local approxLines = math.max(1, math.ceil((#routeLine * 6.0) / (w - 28)))
+        routeH = approxLines * 14 + 10
       end
-      local cardH = 122 + routeH
+      local cardH = 122 + locExtra + routeH
 
       local card = acquireBoxFrame()
       card:SetSize(w, cardH)
       card:SetPoint("TOPLEFT", 0, -y)
-      stylePanel(card, C.bgTrainer, { 0.91, 0.76, 0.22, 0.62 })
+      stylePanel(card, C.bgTrainer, C.borderGuideHi)
 
-      local hdr = acquireText()
-      setFontSize(hdr, 12.5)
+      local hdr = acquireText(12.5)
       hdr:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
       hdr:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -12)
       hdr:SetText(isCurrent and "Now · Train Rank" or "Upcoming · Train Rank")
 
       if (not isCurrent) or statTxt ~= "Can train now" then
-        local stFs = acquireText()
-        setFontSize(stFs, 11)
+        local stFs = acquireText(11)
         stFs:SetJustifyH("RIGHT")
         stFs:SetTextColor(statCol[1], statCol[2], statCol[3])
         stFs:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, -13)
@@ -3534,31 +3793,26 @@ local function renderGuideTab(result)
       ic:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -36)
       stylePanel(ic, C.bgWell, C.borderGold)
       ic.tex:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
-      ic._onEnter = nil
-      ic._onClick = nil
 
-      local nm = acquireText()
-      setFontSize(nm, 13.5)
+      local nm = acquireText(13.5)
       nm:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
       nm:SetPoint("TOPLEFT", ic, "TOPRIGHT", 10, -1)
-      nm:SetWidth(w - 72)
+      nm:SetWidth(locW)
       nm:SetWordWrap(false)
       nm:SetText(string.format("Train %s %s", act.tierLabel, act.profName))
 
-      local loc = acquireText()
-      setFontSize(loc, 11)
+      local loc = acquireText(11)
       loc:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
       loc:SetPoint("TOPLEFT", ic, "TOPRIGHT", 10, -19)
-      loc:SetWidth(w - 72)
+      loc:SetWidth(locW)
       loc:SetWordWrap(true)
-      local cStr = (tr.coords and tr.coords ~= "") and (" (" .. tr.coords .. ")") or ""
-      loc:SetText(string.format("Visit |cffffffff%s|r in %s%s", tr.name, tr.zone or "", cStr))
+      loc:SetText(string.format("Visit |cffffffff%s|r in %s%s", tr.name or "Trainer", tr.zone or "", cStr))
 
       if routeLine then
-        local rt = acquireText()
-        setFontSize(rt, 10.5)
+        local routeTop = math.max(76, 55 + locLines * 14 + 4)
+        local rt = acquireText(10.5)
         rt:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
-        rt:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -76)
+        rt:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -routeTop)
         rt:SetWidth(w - 28)
         rt:SetWordWrap(true)
         rt:SetJustifyH("LEFT")
@@ -3569,22 +3823,14 @@ local function renderGuideTab(result)
       if isCurrent then
         local trDoneBtn = acquireButton()
         trDoneBtn:SetHeight(25)
-        trDoneBtn:SetIcon(nil)
         trDoneBtn.label:SetText("I Trained " .. act.tierLabel)
         trDoneBtn:SetVariant("primary")
         trDoneBtn:FitWidth(116, 20)
         trDoneBtn:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -14, 12)
         trDoneBtn._tipTitle = "Refresh Skill Cap"
         trDoneBtn._tipBody = "Syncs your character skills and advances to the next step."
-        trDoneBtn._onClick = function()
-          state.manualTrainedTiers[item.tierKey] = true
-          state.peekGuideKey = nil
-          if ns.SyncCharacterToWizard then
-            ns.SyncCharacterToWizard(true, false)
-          else
-            rerenderNow()
-          end
-        end
+        trDoneBtn._arg1 = item.tierKey
+        trDoneBtn._onClick = H.trainDone
         rightAnchor = trDoneBtn
       end
 
@@ -3601,9 +3847,9 @@ local function renderGuideTab(result)
       end
       mapBtn._tipTitle = tr.name
       mapBtn._tipBody = routeLine or (tr.zone or "")
-      mapBtn._onClick = function()
-        pinTrainerAndTrack(tr, faction)
-      end
+      mapBtn._arg1 = tr
+      mapBtn._arg2 = faction
+      mapBtn._onClick = H.pinTrainer
 
       y = y + cardH + 8
 
@@ -3619,20 +3865,33 @@ local function renderGuideTab(result)
         statTxt, statCol = trainStatus(st.recipeMinSkill or st.fromSkill, liveSkill or opts.fromSkill, isDone)
       end
 
-      local card = acquireBoxFrame()
-      card:SetSize(w, 124)
-      card:SetPoint("TOPLEFT", 0, -y)
-      stylePanel(card, C.bgTrainer, { 0.91, 0.76, 0.22, 0.62 })
+      local locText
+      if tr then
+        locText = string.format("%s · %s%s", tr.name, tr.zone or "", tr.coords and (" (" .. tr.coords .. ")") or "")
+      else
+        local patNote = (st.sourceType == "vendor_pattern") and "Vendor pattern" or "Auction House pattern"
+        for ni = 1, #(st.notes or {}) do
+          local n = st.notes[ni]
+          if n:find("pattern", 1, true) then patNote = n; break end
+        end
+        locText = patNote
+      end
+      local locW = w - 72
+      local locLines = math.max(1, math.ceil((#locText * 6.2) / locW))
+      local cardH = 124 + math.max(0, (locLines - 1) * 14)
 
-      local hdr = acquireText()
-      setFontSize(hdr, 12.5)
+      local card = acquireBoxFrame()
+      card:SetSize(w, cardH)
+      card:SetPoint("TOPLEFT", 0, -y)
+      stylePanel(card, C.bgTrainer, C.borderGuideHi)
+
+      local hdr = acquireText(12.5)
       hdr:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
       hdr:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -12)
       hdr:SetText((isCurrent and "Now · " or "Upcoming · ") .. (item.isBuy and "Buy Recipe" or "Learn Recipe"))
 
       if (not isCurrent) or item.isBuy or statTxt ~= "Can train now" then
-        local stFs = acquireText()
-        setFontSize(stFs, 11)
+        local stFs = acquireText(11)
         stFs:SetJustifyH("RIGHT")
         stFs:SetTextColor(statCol[1], statCol[2], statCol[3])
         stFs:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, -13)
@@ -3644,51 +3903,32 @@ local function renderGuideTab(result)
       ic:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -36)
       stylePanel(ic, C.bgWell, C.borderBronze)
       ic.tex:SetTexture("Interface\\Icons\\INV_Misc_Note_01")
-      ic._onEnter = nil
-      ic._onClick = nil
 
-      local nm = acquireText()
-      setFontSize(nm, 13.5)
+      local nm = acquireText(13.5)
       nm:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
       nm:SetPoint("TOPLEFT", ic, "TOPRIGHT", 10, -1)
-      nm:SetWidth(w - 72)
+      nm:SetWidth(locW)
       nm:SetWordWrap(false)
       nm:SetText((item.isBuy and "Buy " or "Learn ") .. st.recipeName)
 
-      local loc = acquireText()
-      setFontSize(loc, 11)
+      local loc = acquireText(11)
       loc:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
       loc:SetPoint("TOPLEFT", ic, "TOPRIGHT", 10, -19)
-      loc:SetWidth(w - 72)
+      loc:SetWidth(locW)
       loc:SetWordWrap(true)
-      if tr then
-        loc:SetText(string.format("%s · %s%s", tr.name, tr.zone or "", tr.coords and (" (" .. tr.coords .. ")") or ""))
-      else
-        local patNote = (st.sourceType == "vendor_pattern") and "Vendor pattern" or "Auction House pattern"
-        for ni = 1, #(st.notes or {}) do
-          local n = st.notes[ni]
-          if n:find("pattern", 1, true) then patNote = n; break end
-        end
-        loc:SetText(patNote)
-      end
+      loc:SetText(locText)
 
       local rightAnchor = nil
       if isCurrent then
         local doneBtn = acquireButton()
         doneBtn:SetHeight(25)
-        doneBtn:SetIcon(nil)
         doneBtn.label:SetText(item.isBuy and "Got Recipe" or "I Learned It")
         doneBtn:SetVariant("primary")
         doneBtn:FitWidth(104, 20)
         doneBtn:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -14, 12)
-        doneBtn._tipTitle, doneBtn._tipBody = nil, nil
-        doneBtn._onClick = function()
-          if ns.PlayerSync and ns.PlayerSync.MarkRecipeKnown then
-            ns.PlayerSync.MarkRecipeKnown(profSlug, st.recipeId, st.recipeName, true)
-          end
-          state.peekGuideKey = nil
-          rerenderNow()
-        end
+        doneBtn._arg1 = profSlug
+        doneBtn._arg2 = st
+        doneBtn._onClick = H.learnedRecipe
         rightAnchor = doneBtn
       end
 
@@ -3700,17 +3940,15 @@ local function renderGuideTab(result)
         secBtn:SetVariant("secondary")
         secBtn:FitWidth(104, 18)
         secBtn._tipTitle = tr.name
-        secBtn._tipBody = tr.zone .. " (" .. tr.coords .. ")"
-        secBtn._onClick = function()
-          pinTrainerAndTrack(tr, faction)
-        end
+        secBtn._tipBody = (tr.zone or "") .. " (" .. tr.coords .. ")"
+        secBtn._arg1 = tr
+        secBtn._arg2 = faction
+        secBtn._onClick = H.pinTrainer
       else
-        secBtn:SetIcon(nil)
         secBtn.label:SetText("Open Shopping")
         secBtn:SetVariant("secondary")
         secBtn:FitWidth(106, 18)
-        secBtn._tipTitle, secBtn._tipBody = nil, nil
-        secBtn._onClick = function() UI.SetTab("shopping") end
+        secBtn._onClick = H.goShopping
       end
       if rightAnchor then
         secBtn:SetPoint("RIGHT", rightAnchor, "LEFT", -8, 0)
@@ -3718,7 +3956,7 @@ local function renderGuideTab(result)
         secBtn:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -14, 12)
       end
 
-      y = y + 132
+      y = y + cardH + 8
 
     else
       -- EXPANDED: Craft Step Card
@@ -3731,17 +3969,15 @@ local function renderGuideTab(result)
 
       local card = acquireBoxFrame()
       card:SetPoint("TOPLEFT", 0, -y)
-      stylePanel(card, C.bgSection, { 0.80, 0.635, 0.29, 0.52 })
+      stylePanel(card, C.bgSection, C.borderGuideCraft)
 
       local cy = 12
-      local hdr = acquireText()
-      setFontSize(hdr, 12.5)
+      local hdr = acquireText(12.5)
       hdr:SetTextColor(C.textGold[1], C.textGold[2], C.textGold[3])
       hdr:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -cy)
       hdr:SetText(isCurrent and "Now · Craft" or "Upcoming · Craft")
 
-      local spanFs = acquireText()
-      setFontSize(spanFs, 11)
+      local spanFs = acquireText(11)
       spanFs:SetJustifyH("RIGHT")
       spanFs:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
       spanFs:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, -(cy + 1))
@@ -3753,13 +3989,10 @@ local function renderGuideTab(result)
       ic:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -cy)
       stylePanel(ic, C.bgWell, (q == 2) and C.borderGreen or C.borderGold)
       ic.tex:SetTexture(getRecipeIcon(profSlug, st.recipeId, st.resultItemId))
-      ic._onEnter = nil
-      ic._onClick = function()
-        if ns.PlayerSync then ns.PlayerSync.SelectTradeSkillByName(st.recipeName, st.recipeId) end
-      end
+      ic._arg1 = st
+      setIconHandlers(ic, nil, H.selectRecipe)
 
-      local nm = acquireText()
-      setFontSize(nm, 13.5)
+      local nm = acquireText(13.5)
       nm:SetPoint("TOPLEFT", ic, "TOPRIGHT", 10, -1)
       nm:SetWidth(w - 72)
       nm:SetWordWrap(false)
@@ -3776,8 +4009,7 @@ local function renderGuideTab(result)
         recCue = " · |cff3ee03eKeep for later steps|r"
       end
 
-      local sub = acquireText()
-      setFontSize(sub, 11.5)
+      local sub = acquireText(11.5)
       sub:SetTextColor(C.textSub[1], C.textSub[2], C.textSub[3])
       sub:SetPoint("TOPLEFT", ic, "TOPRIGHT", 10, -19)
       sub:SetWidth(w - 72)
@@ -3786,13 +4018,15 @@ local function renderGuideTab(result)
 
       cy = cy + 44
 
-      -- Step-only Reagents List
+      -- Step-only Reagents List (zero overlap between mName and mQty!)
       if #mats > 0 then
+        local mRowW = w - 30
         local mBox = acquireBoxFrame(2)
         mBox:SetSize(w - 28, #mats * 28)
         mBox:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -cy)
         stylePanel(mBox, C.bgWell, C.borderDim)
 
+        local mNameMaxW = mRowW - 32 - 156 - 6
         for mi = 1, #mats do
           local m = mats[mi]
           local need = totalMake * (m.countPerCraft or 1)
@@ -3800,29 +4034,18 @@ local function renderGuideTab(result)
           local ok = (have >= need)
 
           local mRow = acquireBoxFrame(3)
-          mRow:SetSize(w - 30, 28)
+          mRow:SetSize(mRowW, 28)
           mRow:SetPoint("TOPLEFT", mBox, "TOPLEFT", 1, -(mi - 1) * 28)
-          stylePanel(mRow, (mi % 2 == 1) and { 0.105, 0.080, 0.056, 0.55 } or C.bgWell, { 0, 0, 0, 0 })
+          stylePanel(mRow, (mi % 2 == 1) and C.bgRowStripe or C.bgWell, C.transparent)
 
           local mIc = acquireIconBox()
           mIc:SetSize(18, 18)
           mIc:SetPoint("LEFT", mRow, "LEFT", 7, 0)
           stylePanel(mIc, C.bgWell, ok and C.borderGreen or C.borderBronze)
           mIc.tex:SetTexture(getItemIconSafe(m.itemId, "Interface\\Icons\\INV_Misc_Bag_08"))
-          mIc._onEnter = nil
-          mIc._onClick = nil
-
-          local mName = acquireText()
-          setFontSize(mName, 11.5)
-          mName:SetPoint("LEFT", mIc, "RIGHT", 7, 0)
-          mName:SetWidth(w - 190)
-          mName:SetWordWrap(false)
-          mName:SetTextColor(C.textMain[1], C.textMain[2], C.textMain[3])
-          mName:SetText(m.name or ("Item " .. tostring(m.itemId)))
 
           local mSrc = (m.source == "vendor") and "Vendor" or ((m.source == "crafted") and "Craft" or "AH")
-          local mQty = acquireText()
-          setFontSize(mQty, 11)
+          local mQty = acquireText(11)
           mQty:SetJustifyH("RIGHT")
           mQty:SetWidth(148)
           mQty:SetWordWrap(false)
@@ -3834,68 +4057,61 @@ local function renderGuideTab(result)
             mQty:SetTextColor(C.textAmber[1], C.textAmber[2], C.textAmber[3])
             mQty:SetText(string.format("%d / %d · Get at %s", have, need, mSrc))
           end
+
+          local mName = acquireText(11.5)
+          mName:SetPoint("LEFT", mIc, "RIGHT", 7, 0)
+          mName:SetPoint("RIGHT", mQty, "LEFT", -6, 0)
+          mName:SetWidth(mNameMaxW)
+          mName:SetWordWrap(false)
+          mName:SetTextColor(C.textMain[1], C.textMain[2], C.textMain[3])
+          mName:SetText(m.name or ("Item " .. tostring(m.itemId)))
         end
         cy = cy + #mats * 28 + 8
       end
 
       if not allReady then
-        local warn = acquireText()
-        setFontSize(warn, 11)
-        warn:SetTextColor(0.847, 0.659, 0.408)
+        local warn = acquireText(11)
+        warn:SetTextColor(C.textWarn[1], C.textWarn[2], C.textWarn[3])
         warn:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -cy)
         warn:SetWidth(w - 28)
-        if craftable > 0 then
-          warn:SetText(string.format("Have mats for %d of %d crafts — craft now or grab the rest from Shopping.", craftable, totalMake))
-          cy = cy + 28
-        else
-          warn:SetText("Missing materials for this step — grab them from your Shopping list first.")
-          cy = cy + 20
-        end
+        local warnTxt = (craftable > 0)
+          and string.format("Have mats for %d of %d crafts — craft now or grab the rest from Shopping.", craftable, totalMake)
+          or "Missing materials for this step — grab them from your Shopping list first."
+        warn:SetText(warnTxt)
+        local wLines = math.max(1, math.ceil((#warnTxt * 6.3) / (w - 28)))
+        cy = cy + wLines * 15 + 6
       end
 
       -- Action Row: Mini-HUD (left) + Go to Shopping List / Craft All (right)
       local miniBtn = acquireButton()
       miniBtn:SetHeight(24)
-      miniBtn:SetIcon(nil)
       miniBtn.label:SetText(isMiniShown and "Mini-HUD On" or "Mini-HUD")
       miniBtn:SetVariant(isMiniShown and "active" or "secondary")
       miniBtn:FitWidth(76, 16)
       miniBtn:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -(cy + 2))
       miniBtn._tipTitle = "Floating Mini-HUD"
       miniBtn._tipBody = "Toggle compact always-on-top crafting HUD (/fc mini)."
-      miniBtn._onClick = function()
-        if ns.CraftCompanion and ns.CraftCompanion.ToggleMini then
-          ns.CraftCompanion.ToggleMini()
-          rerenderNow()
-        end
-      end
+      miniBtn._onClick = H.toggleMini
 
       local rightAnchor = nil
       if isCurrent then
         local doQty = math.min(craftable, totalMake)
         local cBtn = acquireButton()
         cBtn:SetHeight(25)
-        cBtn:SetIcon(nil)
         if doQty > 0 then
           cBtn.label:SetText(string.format("Craft All (%d)", doQty))
           cBtn:SetVariant("primary")
           cBtn:FitWidth(104, 22)
           cBtn._tipTitle = "Craft " .. st.recipeName
           cBtn._tipBody = "Selects and crafts this step in your open profession window."
-          cBtn._onClick = function()
-            if ns.PlayerSync and ns.PlayerSync.CraftRecipe then
-              local ok = ns.PlayerSync.CraftRecipe(st.recipeName, st.recipeId, doQty)
-              if not ok and ns.Print then
-                ns.Print("Open your " .. profName .. " window first, then click Craft All.")
-              end
-            end
-          end
+          cBtn._arg1 = st
+          cBtn._arg2 = doQty
+          cBtn._arg3 = profName
+          cBtn._onClick = H.craftAll
         else
           cBtn.label:SetText("Need Mats")
           cBtn:SetVariant("disabled")
           cBtn:FitWidth(86, 20)
-          cBtn._tipTitle, cBtn._tipBody = nil, nil
-          cBtn._onClick = nil
         end
         cBtn:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, -(cy + 2))
         rightAnchor = cBtn
@@ -3904,7 +4120,6 @@ local function renderGuideTab(result)
       if not allReady then
         local shopBtn = acquireButton()
         shopBtn:SetHeight(25)
-        shopBtn:SetIcon(nil)
         shopBtn.label:SetText("Go to Shopping List")
         shopBtn:SetVariant("secondary")
         shopBtn:FitWidth(134, 18)
@@ -3913,8 +4128,7 @@ local function renderGuideTab(result)
         else
           shopBtn:SetPoint("TOPRIGHT", card, "TOPRIGHT", -14, -(cy + 2))
         end
-        shopBtn._tipTitle, shopBtn._tipBody = nil, nil
-        shopBtn._onClick = function() UI.SetTab("shopping") end
+        shopBtn._onClick = H.goShopping
       end
 
       cy = cy + 38
@@ -3939,6 +4153,7 @@ local function ensureModal()
   m:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
   m:SetFrameStrata("DIALOG")
   m:SetFrameLevel(40)
+  m:SetClampedToScreen(true)
   m:EnableMouse(true)
   m:SetMovable(true)
   m:RegisterForDrag("LeftButton")
@@ -3968,19 +4183,36 @@ local function ensureModal()
   local boxBg = makeBox("Frame", nil, m)
   boxBg:SetPoint("TOPLEFT", 18, -60)
   boxBg:SetPoint("BOTTOMRIGHT", -18, 52)
+  boxBg:EnableMouse(true)
   stylePanel(boxBg, C.bgWell, C.borderBronze)
 
-  local scroll = CreateFrame("ScrollFrame", "ForeverCraftModalScroll", boxBg, "UIPanelScrollFrameTemplate")
-  scroll:SetPoint("TOPLEFT", 8, -8)
-  scroll:SetPoint("BOTTOMRIGHT", -28, 8)
-
-  local editBox = CreateFrame("EditBox", nil, scroll)
+  local editBox = CreateFrame("EditBox", nil, boxBg)
   editBox:SetMultiLine(true)
   editBox:SetFontObject(ChatFontNormal)
   editBox:SetWidth(428)
-  editBox:SetAutoFocus(true)
+  editBox:SetHeight(120)
+  editBox:SetAutoFocus(false)
   editBox:SetScript("OnEscapePressed", function() m:Hide() end)
-  scroll:SetScrollChild(editBox)
+  editBox:SetScript("OnTextChanged", function(self, userInput)
+    if m._readOnlyText and userInput then
+      self:SetText(m._readOnlyText)
+      self:HighlightText()
+    end
+  end)
+
+  local scroll, _, modalSb = createVerticalScroll(boxBg, "ForeverCraftModalScroll", 428, editBox, nil)
+  scroll:SetPoint("TOPLEFT", 8, -8)
+  scroll:SetPoint("BOTTOMRIGHT", modalSb and -22 or -28, 8)
+  if modalSb then
+    modalSb:SetPoint("TOPRIGHT", boxBg, "TOPRIGHT", -4, -8)
+    modalSb:SetPoint("BOTTOMRIGHT", boxBg, "BOTTOMRIGHT", -4, 8)
+  end
+  boxBg:SetScript("OnMouseDown", function()
+    editBox:SetFocus()
+  end)
+  m:SetScript("OnHide", function()
+    if editBox.ClearFocus then editBox:ClearFocus() end
+  end)
   m.editBox = editBox
 
   local statusMsg = m:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -4000,10 +4232,21 @@ local function ensureModal()
     guardedChange("Import share code", function()
       local opts = getOpts()
       if opts then
+        local importedPins = decoded.pinnedSegments
         for k, v in pairs(decoded) do
-          opts[k] = v
+          if k ~= "pinnedSegments" then
+            opts[k] = v
+          end
         end
+        opts.pinnedSegments = nil
         opts.autoSkill = false
+        if ForeverCraftCharDB then
+          ForeverCraftCharDB.pinnedSegments = ForeverCraftCharDB.pinnedSegments or {}
+          ForeverCraftCharDB.pinnedSegments[decoded.profession or opts.profession] = importedPins
+        end
+        state.profChosen = true
+        unlockSetupTabs()
+        state.setupStage = 6
       end
     end)
   end)
@@ -4025,6 +4268,11 @@ local function ensureModal()
 end
 
 function UI.OpenModal(mode)
+  if inCombat() then
+    state.pendingCombatModal = mode or "config"
+    ensureCombatFrame()
+    return
+  end
   local m = ensureModal()
   m.statusMsg:SetText("")
   if mode == "tsm" then
@@ -4035,14 +4283,27 @@ function UI.OpenModal(mode)
       list = ns.GetActiveShoppingLists(ns.lastResult)
     end
     local str = ns.Codec and ns.Codec.FormatTsmString(list) or ""
-    m.editBox:SetText(str ~= "" and str or "(No AH items needed)")
+    local displayStr = str ~= "" and str or "(No AH items needed)"
+    m._readOnlyText = displayStr
+    m.editBox:SetText(displayStr)
     m.applyBtn:Hide()
     m.tsmModeBtn:Hide()
   else
     m.title:SetText("|cfff2c95cShare / Sync Route Code|r")
     m.sub:SetText("Copy this route code, or paste a valid FC1 route string and click Apply.")
     local opts = getOpts() or {}
-    m.editBox:SetText(ns.Codec and ns.Codec.EncodeConfig(opts) or "")
+    local exportOpts = {}
+    for k, v in pairs(opts) do
+      exportOpts[k] = v
+    end
+    if ns.GetPinnedSegments then
+      local pins = ns.GetPinnedSegments(opts.profession)
+      if type(pins) == "table" and #pins > 0 then
+        exportOpts.pinnedSegments = pins
+      end
+    end
+    m._readOnlyText = nil
+    m.editBox:SetText(ns.Codec and ns.Codec.EncodeConfig(exportOpts) or "")
     m.applyBtn:Show()
     m.tsmModeBtn:Show()
   end
@@ -4124,6 +4385,9 @@ function UI.Build()
   f:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
   f:SetFrameStrata("HIGH")
   f:SetClampedToScreen(true)
+  if f.SetClampRectInsets then
+    f:SetClampRectInsets(0, 52, 0, 0)
+  end
   f:EnableMouse(true)
   f:SetMovable(true)
   f:RegisterForDrag("LeftButton")
@@ -4136,6 +4400,7 @@ function UI.Build()
     end
   end)
   f:SetScript("OnHide", function()
+    clearAllEditFocus()
     closeProfMenu()
   end)
 
@@ -4217,35 +4482,15 @@ function UI.Build()
   wellBg:SetColorTexture(C.bgWell[1], C.bgWell[2], C.bgWell[3], C.bgWell[4])
   widgets.wellFrame = well
 
-  -- ScrollFrame inside well: MinimalScrollBar when ScrollUtil available, else UIPanelScrollFrameTemplate
-  local scroll
-  if hasTemplate("MinimalScrollBar") and ScrollUtil and ScrollUtil.InitScrollFrameWithScrollBar then
-    scroll = CreateFrame("ScrollFrame", "ForeverCraftMainScroll", well)
-    scroll:SetPoint("TOPLEFT", 10, -8)
-    scroll:SetPoint("BOTTOMRIGHT", -24, 8)
-    local sb = CreateFrame("EventFrame", "ForeverCraftMainScrollBar", well, "MinimalScrollBar")
+  -- ScrollFrame inside well: shared guarded factory (SetScrollChild BEFORE ScrollUtil init + wheel)
+  local scroll, child, sb = createVerticalScroll(well, "ForeverCraftMainScroll", WELL_CONTENT_W, nil, closeProfMenu)
+  scroll:SetPoint("TOPLEFT", 10, -8)
+  scroll:SetPoint("BOTTOMRIGHT", sb and -24 or -28, 8)
+  if sb then
     sb:SetPoint("TOPRIGHT", well, "TOPRIGHT", -6, -10)
     sb:SetPoint("BOTTOMRIGHT", well, "BOTTOMRIGHT", -6, 10)
-    pcall(ScrollUtil.InitScrollFrameWithScrollBar, scroll, sb)
     widgets.scrollBar = sb
-  else
-    scroll = CreateFrame("ScrollFrame", "ForeverCraftMainScroll", well, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", 10, -8)
-    scroll:SetPoint("BOTTOMRIGHT", -28, 8)
-    scroll:EnableMouseWheel(true)
-    scroll:SetScript("OnMouseWheel", function(self, delta)
-      if not self.GetVerticalScroll or not self.SetVerticalScroll then return end
-      local cur = self:GetVerticalScroll() or 0
-      local maxS = (self.GetVerticalScrollRange and self:GetVerticalScrollRange()) or 0
-      local nxt = math.max(0, math.min(maxS, cur - delta * 36))
-      self:SetVerticalScroll(nxt)
-    end)
   end
-
-  local child = CreateFrame("Frame", nil, scroll)
-  child:SetWidth(WELL_CONTENT_W)
-  child:SetHeight(1)
-  scroll:SetScrollChild(child)
   widgets.scrollFrame = scroll
   widgets.scrollChild = child
 
@@ -4288,7 +4533,7 @@ function UI.Build()
   footer:SetPoint("BOTTOMLEFT", 3, 3)
   footer:SetPoint("BOTTOMRIGHT", -3, 3)
   footer:SetHeight(FOOTER_H)
-  stylePanel(footer, C.bgFooter, { 0.24, 0.19, 0.14, 0.85 })
+  stylePanel(footer, C.bgFooter, C.borderFooter)
 
   local footLeft = footer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   setFontSize(footLeft, 11.5)
@@ -4382,7 +4627,7 @@ function UI.Build()
       if not self._isLocked and not self._isActive then
         self.icon:SetVertexColor(0.90, 0.88, 0.84, 1)
       end
-      if GameTooltip then GameTooltip:Hide() end
+      hideTooltipOwned(self)
     end)
 
     tab:SetScript("OnClick", function(self)
@@ -4396,6 +4641,7 @@ function UI.Build()
     widgets.sideTabs[def.id] = tab
   end
 
+  ensureCombatFrame()
   f:Hide()
   return f
 end
@@ -4408,6 +4654,7 @@ function UI.SetSetupStage(stage)
   if not n or n < 1 or n > 6 then
     return
   end
+  clearAllEditFocus()
   closeProfMenu()
   state.activeTab = "setup"
   state.setupStage = math.floor(n)
@@ -4415,12 +4662,13 @@ function UI.SetSetupStage(stage)
 end
 
 function UI.SetTab(tabId)
-  if tabId ~= "setup" and tabId ~= "route" and tabId ~= "shopping" and tabId ~= "guide" then
+  if not VALID_TABS[tabId] then
     return
   end
   if tabId ~= "setup" and not isSetupUnlocked() then
     return
   end
+  clearAllEditFocus()
   closeProfMenu()
   state.activeTab = tabId
   if ForeverCraftCharDB then
@@ -4431,14 +4679,24 @@ end
 
 --- Lightweight live progress bar update — MUST NEVER call Solver.OptimizeRoute!
 function UI.UpdateScanProgress(progress)
-  if not widgets.scanBarContainer or not widgets.scanBarLabel or not widgets.scanBarFill then
-    return
-  end
   local p = progress or (ns.PriceSource and ns.PriceSource.GetScanProgress and ns.PriceSource.GetScanProgress())
   if not p then
     return
   end
+  if p.cancelled == true then
+    state.lastScanCancelled = true
+  end
+
   if p.scanning then
+    -- Transition Stage 4 idle buttons -> progress bar + Cancel if not yet rendered
+    if state.activeTab == "setup" and state.setupStage == 4 and UI.IsShown() and not inCombat() then
+      if not widgets.scanBarContainer or not widgets.scanBarContainer:IsShown() then
+        rerenderNow()
+      end
+    end
+    if not widgets.scanBarContainer or not widgets.scanBarLabel or not widgets.scanBarFill then
+      return
+    end
     local pct = math.max(2, math.min(100, tonumber(p.pct) or 0))
     local opts = getOpts() or {}
     local targetLbl = (state.lastScanMode == "all") and "all professions" or getProfName(opts.profession)
@@ -4447,6 +4705,11 @@ function UI.UpdateScanProgress(progress)
     local barW = (widgets.scanBar and widgets.scanBar.GetWidth and widgets.scanBar:GetWidth()) or (WELL_CONTENT_W - 28)
     if barW < 40 then barW = WELL_CONTENT_W - 28 end
     widgets.scanBarFill:SetWidth(math.max(2, math.floor((barW - 4) * (pct / 100))))
+  else
+    -- Scan transitioned from active -> stopped (including Stage 1 completion with 0 Stage-2 items or Cancel)
+    if state.wasScanning and UI.IsShown() and not inCombat() then
+      rerenderNow()
+    end
   end
 end
 
@@ -4454,11 +4717,23 @@ function UI.Render(result)
   if not widgets.mainFrame then
     return
   end
+  if inCombat() then
+    state.pendingCombatRender = true
+    ensureCombatFrame()
+    return
+  end
+  state.pendingCombatRender = false
+
+  -- Close popup menu on full re-render so it never floats detached from a recycled row
+  if state.profMenuOpen then
+    closeProfMenu()
+  end
 
   -- Handle Empty Data Pack cleanly (zero errors, zero ads/URLs)
   if not ns.DataPackLoaded or not result then
     resetAllPools()
     hideUnusedPools()
+    clearAllEditFocus()
     if widgets.fromBox then widgets.fromBox:Hide() end
     if widgets.toBox then widgets.toBox:Hide() end
     if widgets.scanBarContainer then widgets.scanBarContainer:Hide() end
@@ -4471,17 +4746,21 @@ function UI.Render(result)
     return
   end
 
-  if widgets.emptyPanel then widgets.emptyPanel:Hide() end
-  if widgets.scrollFrame then widgets.scrollFrame:Show() end
+  if widgets.emptyPanel and widgets.emptyPanel:IsShown() then widgets.emptyPanel:Hide() end
+  if widgets.scrollFrame and not widgets.scrollFrame:IsShown() then widgets.scrollFrame:Show() end
 
   local opts = result.options or getOpts() or {}
   local profSlug = opts.profession or "tailoring"
 
-  -- Auto-advance from Setup Stage 4 (Scan) -> Stage 5 (Preferences) when a live scan finishes
+  -- Auto-advance from Setup Stage 4 (Scan) -> Stage 5 (Preferences) only on non-cancelled completion
   local isScanningNow = ns.PriceSource and ns.PriceSource.IsScanning and ns.PriceSource.IsScanning() or false
   if state.wasScanning and not isScanningNow then
     state.wasScanning = false
-    if state.activeTab == "setup" and state.setupStage == 4 then
+    local wasCancelled = state.lastScanCancelled == true
+    state.lastScanCancelled = false
+    if wasCancelled then
+      state.lastScanMode = nil
+    elseif state.activeTab == "setup" and state.setupStage == 4 then
       unlockSetupTabs()
       state.setupStage = 5
     end
@@ -4496,9 +4775,21 @@ function UI.Render(result)
 
   updateSideTabs(profSlug)
   resetAllPools()
-  if widgets.fromBox then widgets.fromBox:Hide() end
-  if widgets.toBox then widgets.toBox:Hide() end
-  if widgets.scanBarContainer then widgets.scanBarContainer:Hide() end
+
+  -- Do NOT hide fromBox/toBox while activeTab == "setup" (preserves focus during background re-renders on Stage 3!)
+  if state.activeTab ~= "setup" then
+    if widgets.fromBox and widgets.fromBox:IsShown() then
+      widgets.fromBox:ClearFocus()
+      widgets.fromBox:Hide()
+    end
+    if widgets.toBox and widgets.toBox:IsShown() then
+      widgets.toBox:ClearFocus()
+      widgets.toBox:Hide()
+    end
+    if widgets.scanBarContainer and widgets.scanBarContainer:IsShown() then
+      widgets.scanBarContainer:Hide()
+    end
+  end
 
   local contentH = 0
   local hasFooter = false
@@ -4520,27 +4811,49 @@ function UI.Render(result)
   local topPad = 8 + bannerH
   local botPad = hasFooter and (FOOTER_H + 8) or 8
   local rightPad = widgets.scrollBar and -24 or -28
-  widgets.scrollFrame:ClearAllPoints()
-  widgets.scrollFrame:SetPoint("TOPLEFT", 10, -topPad)
-  widgets.scrollFrame:SetPoint("BOTTOMRIGHT", rightPad, botPad)
-  if widgets.scrollBar then
-    widgets.scrollBar:ClearAllPoints()
-    widgets.scrollBar:SetPoint("TOPRIGHT", widgets.wellFrame, "TOPRIGHT", -6, -(topPad + 2))
-    widgets.scrollBar:SetPoint("BOTTOMRIGHT", widgets.wellFrame, "BOTTOMRIGHT", -6, hasFooter and (FOOTER_H + 10) or 10)
+  if widgets._lastTopPad ~= topPad or widgets._lastBotPad ~= botPad or widgets._lastRightPad ~= rightPad then
+    widgets._lastTopPad = topPad
+    widgets._lastBotPad = botPad
+    widgets._lastRightPad = rightPad
+    widgets.scrollFrame:ClearAllPoints()
+    widgets.scrollFrame:SetPoint("TOPLEFT", 10, -topPad)
+    widgets.scrollFrame:SetPoint("BOTTOMRIGHT", rightPad, botPad)
+    if widgets.scrollBar then
+      widgets.scrollBar:ClearAllPoints()
+      widgets.scrollBar:SetPoint("TOPRIGHT", widgets.wellFrame, "TOPRIGHT", -6, -(topPad + 2))
+      widgets.scrollBar:SetPoint("BOTTOMRIGHT", widgets.wellFrame, "BOTTOMRIGHT", -6, hasFooter and (FOOTER_H + 10) or 10)
+    end
   end
 
   if hasFooter then
-    widgets.footerFrame:Show()
+    if not widgets.footerFrame:IsShown() then widgets.footerFrame:Show() end
   else
-    widgets.footerFrame:Hide()
+    if widgets.footerFrame:IsShown() then widgets.footerFrame:Hide() end
   end
 
-  widgets.scrollChild:SetHeight(math.max(1, contentH + 10))
+  local childH = math.max(1, contentH + 10)
+  widgets.scrollChild:SetHeight(childH)
   if state.lastRenderedTab ~= state.activeTab then
     if widgets.scrollFrame.SetVerticalScroll then
       pcall(widgets.scrollFrame.SetVerticalScroll, widgets.scrollFrame, 0)
     end
+    if type(widgets.scrollBar) == "table" and widgets.scrollBar.SetScrollPercentage then
+      pcall(widgets.scrollBar.SetScrollPercentage, widgets.scrollBar, 0)
+    elseif type(widgets.scrollFrame.ScrollBar) == "table" and widgets.scrollFrame.ScrollBar.SetValue then
+      pcall(widgets.scrollFrame.ScrollBar.SetValue, widgets.scrollFrame.ScrollBar, 0)
+    end
     state.lastRenderedTab = state.activeTab
+  elseif widgets.scrollFrame.GetVerticalScroll and widgets.scrollFrame.SetVerticalScroll then
+    local curScroll = widgets.scrollFrame:GetVerticalScroll() or 0
+    local viewH = (widgets.scrollFrame.GetHeight and widgets.scrollFrame:GetHeight()) or 420
+    if viewH < 40 then viewH = 420 end
+    local maxScroll = math.max(0, childH - viewH)
+    if curScroll > maxScroll then
+      pcall(widgets.scrollFrame.SetVerticalScroll, widgets.scrollFrame, maxScroll)
+      if type(widgets.scrollFrame.ScrollBar) == "table" and widgets.scrollFrame.ScrollBar.SetValue then
+        pcall(widgets.scrollFrame.ScrollBar.SetValue, widgets.scrollFrame.ScrollBar, maxScroll)
+      end
+    end
   end
 end
 
@@ -4550,19 +4863,44 @@ local function initFirstOpenState()
   end
   state._sessionInit = true
   local opts = getOpts()
+  local isDone = (ForeverCraftCharDB ~= nil and ForeverCraftCharDB.v2SetupDone == true)
+  local isLocked = (ns.IsRouteLocked and ns.IsRouteLocked()) == true
+
+  -- Returning user (or locked route): always restore saved tab/profession, never hijack via open TradeSkill!
+  if isDone or isLocked then
+    state.profChosen = true
+    state.setupUnlocked = isDone
+    state.setupStage = 6
+    local savedTab = ForeverCraftCharDB and ForeverCraftCharDB.lastTab
+    if savedTab and VALID_TABS[savedTab] and (savedTab == "setup" or isDone) then
+      state.activeTab = savedTab
+    else
+      state.activeTab = "setup"
+    end
+    return
+  end
+
   local openProf = ns.PlayerSync and ns.PlayerSync.GetOpenProfessionSlug and ns.PlayerSync.GetOpenProfessionSlug()
   if openProf and openProf ~= "__other__" and opts then
+    local switchedProf = (opts.profession ~= openProf)
     opts.profession = openProf
+    if switchedProf or opts.autoSkill ~= false then
+      local liveSkill = ns.PlayerSync.GetProfessionSkill and ns.PlayerSync.GetProfessionSkill(openProf)
+      if liveSkill and liveSkill < 300 then
+        opts.fromSkill = math.max(1, math.min(299, liveSkill))
+        if switchedProf then
+          opts.toSkill = 300
+        end
+        opts.autoSkill = true
+      end
+    end
     state.profChosen = true
     local hasMats = ns.PlayerSync.HasRelevantMatsForProfession and ns.PlayerSync.HasRelevantMatsForProfession(openProf, opts.useAlts == true) or false
-    state.setupStage = (ForeverCraftCharDB and ForeverCraftCharDB.v2SetupDone) and 6 or (hasMats and 2 or 3)
-  elseif ForeverCraftCharDB and ForeverCraftCharDB.v2SetupDone then
-    state.profChosen = true
-    state.setupUnlocked = true
-    state.setupStage = 6
-    if ForeverCraftCharDB.lastTab then
-      state.activeTab = ForeverCraftCharDB.lastTab
+    opts.useBags = hasMats
+    if not hasMats then
+      opts.bagAware = false
     end
+    state.setupStage = hasMats and 2 or 3
   else
     state.profChosen = false
     state.setupUnlocked = false
@@ -4571,7 +4909,62 @@ local function initFirstOpenState()
   end
 end
 
+local function isLastResultFreshForOpts(opts)
+  local res = ns.lastResult
+  if ns.needsRecompute or not res or type(res.options) ~= "table" or not opts then
+    return false
+  end
+  local ro = res.options
+  return ro.profession == opts.profession
+    and ro.fromSkill == opts.fromSkill
+    and ro.toSkill == opts.toSkill
+    and (ro.useBags ~= false) == (opts.useBags ~= false)
+    and (ro.bagAware == true) == (opts.bagAware == true)
+    and (ro.includeDisenchant == true) == (opts.includeDisenchant == true)
+    and (ro.trainerOnly ~= false) == (opts.trainerOnly ~= false)
+    and (ro.greenTolerance or "full") == (opts.greenTolerance or "full")
+    and (ro.timeValueGoldPerHour or 0) == (opts.timeValueGoldPerHour or 0)
+end
+
+function UI.FlushCombatRefresh()
+  if inCombat() then
+    return
+  end
+  if state.pendingCombatReset then
+    state.pendingCombatReset = false
+    UI.ResetPosition()
+  end
+  local vis = state.pendingVisibility
+  state.pendingVisibility = nil
+  if vis == "hide" then
+    UI.Hide()
+  elseif vis == "show" then
+    UI.Show()
+  end
+  local modalMode = state.pendingCombatModal
+  state.pendingCombatModal = nil
+  if modalMode then
+    UI.OpenModal(modalMode)
+  end
+  if state.pendingCombatRender then
+    state.pendingCombatRender = false
+    if UI.IsShown() then
+      if ns.needsRecompute or (ns.DataPackLoaded and not ns.lastResult) then
+        triggerSolve()
+      else
+        UI.Render(ns.lastResult)
+      end
+    end
+  end
+end
+
 function UI.Show()
+  if inCombat() then
+    state.pendingVisibility = "show"
+    ensureCombatFrame()
+    return
+  end
+  state.pendingVisibility = nil
   if not widgets.mainFrame then
     UI.Build()
   end
@@ -4581,11 +4974,26 @@ function UI.Show()
   initFirstOpenState()
   if widgets.mainFrame then
     widgets.mainFrame:Show()
-    triggerSolve()
+    local opts = getOpts()
+    if not ns.DataPackLoaded then
+      UI.Render(nil)
+    elseif not isLastResultFreshForOpts(opts) then
+      ns.needsRecompute = false
+      triggerSolve()
+    else
+      UI.Render(ns.lastResult)
+    end
   end
 end
 
 function UI.Hide()
+  if inCombat() then
+    state.pendingVisibility = "hide"
+    ensureCombatFrame()
+    return
+  end
+  state.pendingVisibility = nil
+  clearAllEditFocus()
   closeProfMenu()
   if widgets.mainFrame then
     widgets.mainFrame:Hide()
@@ -4593,6 +5001,13 @@ function UI.Hide()
 end
 
 function UI.Toggle()
+  if inCombat() then
+    ensureCombatFrame()
+    local targetShown = (state.pendingVisibility == "show")
+      or (state.pendingVisibility == nil and widgets.mainFrame ~= nil and widgets.mainFrame:IsShown())
+    state.pendingVisibility = targetShown and "hide" or "show"
+    return
+  end
   if not widgets.mainFrame then
     UI.Build()
   end
@@ -4610,6 +5025,11 @@ function UI.IsShown()
 end
 
 function UI.ResetPosition()
+  if inCombat() then
+    state.pendingCombatReset = true
+    ensureCombatFrame()
+    return
+  end
   if widgets.mainFrame and UIParent then
     widgets.mainFrame:ClearAllPoints()
     widgets.mainFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)

@@ -38,19 +38,19 @@ local combatFrame = nil
 local craftBarDismissed = false
 local isTradeSkillOpen = false
 local pendingCombatRefresh = false
-local secureStopAttrsApplied = false
-local topUpAddedKey = nil
+local lastTopUpAt = 0
 local alertExpireSeq = 0
 
 -- Tracking for Stop Alert boundary detection & dynamic banners
 local lastSkillByProf = {}
 local trackedStep = nil -- { profession, fromSkill, toSkill, recipeName, recipeId, nextRecipeName, extraCrafted }
 local alertState = {
-  kind = nil, -- "stopped" | "rescue_bag" | "rescue_buy"
+  kind = nil, -- "stopped" | "keep_crafting" | "rescue_bag" | "rescue_buy"
   text = "",
   expiresAt = 0,
   rescueRecipe = nil, -- { id, name }
   rescueStep = nil,
+  keepRecipe = nil, -- { id, name, qty }
 }
 
 local function inCombat()
@@ -67,7 +67,10 @@ end
 
 local function stylePanel(frame, bg, border)
   if frame and frame.SetBackdrop then
-    frame:SetBackdrop(SOLID_BACKDROP)
+    if frame._backdropApplied ~= SOLID_BACKDROP then
+      frame:SetBackdrop(SOLID_BACKDROP)
+      frame._backdropApplied = SOLID_BACKDROP
+    end
     frame:SetBackdropColor(bg[1], bg[2], bg[3], bg[4] or 1)
     frame:SetBackdropBorderColor(border[1], border[2], border[3], border[4] or 1)
   end
@@ -148,27 +151,89 @@ local function findCurrentAndNextAction(result)
   return nil, nil, trackSkill, trackMax
 end
 
+--- Scale remaining crafts for a step based on liveSkill (prevents overcrafting on locked routes!).
+local function computeRemainingCrafts(st, liveSkill, opts)
+  if not st then
+    return 0
+  end
+  local crafts = st.crafts or 0
+  local extra = st.extraCrafted or 0
+  local fromS = st.fromSkill or 0
+  local toS = st.toSkill or 0
+
+  if liveSkill and liveSkill > fromS and liveSkill < toS and crafts > 0 then
+    local scaled = nil
+    local prof = opts and opts.profession
+    local recipes = prof and ns.RecipesByProfession and ns.RecipesByProfession[prof]
+    if recipes and st.recipeId and ns.Solver and ns.Solver.SkillUpStatsAtSkill then
+      local r = nil
+      for i = 1, #recipes do
+        if recipes[i][1] == st.recipeId then
+          r = recipes[i]
+          break
+        end
+      end
+      if r then
+        local otRank = (opts and opts.workingOvertimeRank) or 0
+        local expTotal, expRem = 0, 0
+        for s = fromS, toS - 1 do
+          local _, mean = ns.Solver.SkillUpStatsAtSkill(r, s, otRank)
+          if mean and mean < math.huge then
+            expTotal = expTotal + mean
+            if s >= liveSkill then
+              expRem = expRem + mean
+            end
+          end
+        end
+        if expTotal > 0 and expRem > 0 then
+          scaled = math.max(1, math.ceil(crafts * (expRem / expTotal)))
+        end
+      end
+    end
+    if not scaled then
+      scaled = math.max(1, math.ceil(crafts * ((toS - liveSkill) / math.max(1, toS - fromS))))
+    end
+    crafts = math.min(crafts, scaled)
+  end
+
+  if extra > 0 and st.consumedUnits and st.consumedUnits > 0 and st.resultItemId and ns.PlayerSync and ns.PlayerSync.GetOwnedCounts then
+    local ownedOut = ns.PlayerSync.GetOwnedCounts(false)[st.resultItemId] or 0
+    if ownedOut > 0 then
+      local outQty = math.max(1, st.outputQuantity or 1)
+      local stillNeedUnits = math.max(0, st.consumedUnits - ownedOut)
+      extra = math.min(extra, math.ceil(stillNeedUnits / outQty))
+    end
+  end
+
+  return math.max(0, crafts + extra)
+end
+
 --- Find a bag-ready 1-point bridge craft when player runs out of mats just shy of the next step.
-local function findBagRescueRecipe(profession, skill, workingOvertimeRank)
+local function findBagRescueRecipe(profession, skill, workingOvertimeRank, faction)
   local recipes = ns.RecipesByProfession and ns.RecipesByProfession[profession]
   if not recipes or not ns.PlayerSync or not ns.Solver then
     return nil
   end
+  local playerFac = faction or (ns.PlayerSync.GetPlayerFaction and ns.PlayerSync.GetPlayerFaction()) or "alliance"
   local best = nil
   local bestProb = 0
   for i = 1, #recipes do
     local r = recipes[i]
-    local p = ns.Solver.SkillUpProbability(r, skill, workingOvertimeRank or 0)
-    if p >= 0.25 then
-      local craftable = ns.PlayerSync.GetCraftableFromBags(r[6])
-      if craftable >= 1 then
-        local known = ns.PlayerSync.IsRecipeKnown(r[1])
-        -- Prefer known (or trainer) recipes with highest skill-up probability
-        if known ~= false then
-          local score = p + (known == true and 0.5 or 0) + (r[9] == "trainer" and 0.1 or 0)
-          if score > bestProb then
-            bestProb = score
-            best = { id = r[1], name = r[2], prob = p }
+    local rf = r[14]
+    local cd = r[15]
+    if (not rf or playerFac == "neutral" or rf == playerFac) and (not cd or cd < 3600000) then
+      local p = ns.Solver.SkillUpProbability(r, skill, workingOvertimeRank or 0)
+      if p >= 0.25 then
+        local craftable = ns.PlayerSync.GetCraftableFromBags(r[6])
+        if craftable >= 1 then
+          local known = ns.PlayerSync.IsRecipeKnown(r[1], r[2], profession)
+          -- Prefer known (or trainer) recipes with highest skill-up probability
+          if known ~= false then
+            local score = p + (known == true and 0.5 or 0) + (r[9] == "trainer" and 0.1 or 0)
+            if score > bestProb then
+              bestProb = score
+              best = { id = r[1], name = r[2], prob = p }
+            end
           end
         end
       end
@@ -215,24 +280,27 @@ local function addOneCraftTopUp(step)
   if not step or not step.materials or not ns.PlayerSync or not ns.AddExtraTopUp then
     return
   end
-  local opts = ns.lastResult and ns.lastResult.options
-  local prof = opts and opts.profession or "tailoring"
-  local stepKey = prof .. ":" .. tostring(step.recipeId) .. ":" .. tostring(step.toSkill)
-  if topUpAddedKey == stepKey then
-    if ns.Print then
-      ns.Print("Already added +1 craft top-up for " .. step.recipeName .. " (use Reset on shopping list to clear).")
-    end
+  local now = GetTime and GetTime() or 0
+  if lastTopUpAt > 0 and now >= lastTopUpAt and (now - lastTopUpAt) < 1.0 then
     return
   end
+  local opts = ns.lastResult and ns.lastResult.options
+  local prof = opts and opts.profession or "tailoring"
 
   local shopSet = buildShopItemSet(ns.lastResult)
-  local bags = ns.PlayerSync.GetBagCounts()
+  local liveBags = ns.PlayerSync.GetBagCounts()
+  local remBags = {}
+  for id, cnt in pairs(liveBags) do
+    remBags[id] = cnt
+  end
   local rawShortages = {}
   local rawNames = {}
 
   local function collectShort(itemId, name, needQty, visited)
-    local have = bags[itemId] or 0
-    local short = math.max(0, needQty - have)
+    local have = remBags[itemId] or 0
+    local used = math.min(have, needQty)
+    remBags[itemId] = have - used
+    local short = needQty - used
     if short <= 0 then
       return
     end
@@ -264,12 +332,15 @@ local function addOneCraftTopUp(step)
 
   local added = {}
   for itemId, short in pairs(rawShortages) do
-    ns.AddExtraTopUp(itemId, short)
+    ns.AddExtraTopUp(itemId, short, true)
     added[#added + 1] = string.format("%dx %s", short, rawNames[itemId] or ("Item " .. tostring(itemId)))
   end
 
   if #added > 0 then
-    topUpAddedKey = stepKey
+    lastTopUpAt = now
+    if ns.RefreshAllViews then
+      ns.RefreshAllViews()
+    end
   end
   if ns.Print then
     if #added > 0 then
@@ -304,7 +375,7 @@ function CraftCompanion.OnSkillChanged(profession, newSkill, reason)
 
   if trackedStep and trackedStep.profession == profession and prevSkill < trackedStep.toSkill and newSkill >= trackedStep.toSkill then
     -- Clear any bad-RNG top-ups once the step target is reached
-    topUpAddedKey = nil
+    lastTopUpAt = 0
     if ns.ClearExtraTopUps then
       ns.ClearExtraTopUps()
     end
@@ -325,6 +396,11 @@ function CraftCompanion.OnSkillChanged(profession, newSkill, reason)
       alertState.expiresAt = (GetTime and GetTime() or 0) + 14
       alertState.rescueRecipe = nil
       alertState.rescueStep = nil
+      alertState.keepRecipe = {
+        id = trackedStep.recipeId,
+        name = trackedStep.recipeName,
+        qty = extraDownstream,
+      }
       if ns.Print then
         ns.Print(string.format("|cff34d399Hit %d!|r Keep crafting ~%dx more %s for later steps.", targetHit, extraDownstream, trackedStep.recipeName))
       end
@@ -345,6 +421,7 @@ function CraftCompanion.OnSkillChanged(profession, newSkill, reason)
       alertState.expiresAt = (GetTime and GetTime() or 0) + 14
       alertState.rescueRecipe = nil
       alertState.rescueStep = nil
+      alertState.keepRecipe = nil
 
       if UIErrorsFrame and UIErrorsFrame.AddMessage then
         pcall(
@@ -389,6 +466,7 @@ local function evaluateShortOneDing(result, curStep, liveSkill)
   if (alertState.kind == "stopped" or alertState.kind == "keep_crafting") and now >= (alertState.expiresAt or 0) then
     alertState.kind = nil
     alertState.text = ""
+    alertState.keepRecipe = nil
   end
 
   if not curStep or not liveSkill or not ns.PlayerSync then
@@ -410,7 +488,7 @@ local function evaluateShortOneDing(result, curStep, liveSkill)
   end
 
   local opts = result.options
-  local bridge = findBagRescueRecipe(opts.profession, liveSkill, opts.workingOvertimeRank)
+  local bridge = findBagRescueRecipe(opts.profession, liveSkill, opts.workingOvertimeRank, opts.faction)
   if bridge then
     return {
       kind = "rescue_bag",
@@ -450,12 +528,20 @@ local function ensureMiniFrame()
   miniFrame:EnableMouse(true)
   miniFrame:SetMovable(true)
   miniFrame:RegisterForDrag("LeftButton")
-  miniFrame:SetScript("OnDragStart", miniFrame.StartMoving)
+  miniFrame:SetScript("OnDragStart", function(self)
+    if not inCombat() then
+      self._isDragging = true
+      self:StartMoving()
+    end
+  end)
   miniFrame:SetScript("OnDragStop", function(self)
-    self:StopMovingOrSizing()
-    if ForeverCraftDB then
-      local point, _, relPoint, x, y = self:GetPoint()
-      ForeverCraftDB.miniPos = { point = point, relPoint = relPoint, x = x, y = y }
+    self._isDragging = false
+    if not inCombat() then
+      self:StopMovingOrSizing()
+      if ForeverCraftDB then
+        local point, _, relPoint, x, y = self:GetPoint()
+        ForeverCraftDB.miniPos = { point = point, relPoint = relPoint, x = x, y = y }
+      end
     end
   end)
   stylePanel(miniFrame, C.bgCanvas, C.borderHi)
@@ -592,7 +678,9 @@ local function ensureMiniFrame()
   local rescueBtn = makeBtn(miniFrame, 60, 18, "+1 Mats", function()
     local a = miniFrame._alert
     if not a then return end
-    if a.kind == "rescue_bag" and a.rescueRecipe and ns.PlayerSync then
+    if a.kind == "keep_crafting" and a.keepRecipe and ns.PlayerSync then
+      ns.PlayerSync.SelectTradeSkillByName(a.keepRecipe.name, a.keepRecipe.id)
+    elseif a.kind == "rescue_bag" and a.rescueRecipe and ns.PlayerSync then
       ns.PlayerSync.SelectTradeSkillByName(a.rescueRecipe.name, a.rescueRecipe.id)
     elseif a.kind == "rescue_buy" and a.rescueStep then
       addOneCraftTopUp(a.rescueStep)
@@ -612,6 +700,17 @@ local function ensureMiniFrame()
   applyCompactFont(mSecLbl, 10)
   mSecLbl:SetPoint("CENTER", 0, 0)
   mSecLbl:SetText("|cff34d399Stop Cast|r")
+  miniStopBtn:SetScript("PostClick", function()
+    alertState.kind = nil
+    alertState.text = ""
+    alertState.expiresAt = 0
+    alertState.keepRecipe = nil
+    if not inCombat() and ns.lastResult then
+      CraftCompanion.Refresh(ns.lastResult)
+    else
+      pendingCombatRefresh = true
+    end
+  end)
   miniStopBtn:Hide()
   miniFrame.secureStopBtn = miniStopBtn
 
@@ -684,7 +783,12 @@ local function ensureCraftBar()
     end
     local st = craftBar._curStep
     local bagCan = ns.PlayerSync.GetCraftableFromBags(st.materials) or 0
-    local targetQty = (st.crafts or 1) + (st.extraCrafted or 0)
+    local opts = ns.lastResult and ns.lastResult.options
+    local liveSkill = opts and ns.PlayerSync.GetProfessionSkill and ns.PlayerSync.GetProfessionSkill(opts.profession) or nil
+    local targetQty = computeRemainingCrafts(st, liveSkill, opts)
+    if targetQty <= 0 then
+      return
+    end
     local count = math.max(1, math.min(bagCan > 0 and bagCan or 1, targetQty))
     ns.PlayerSync.CraftRecipe(st.recipeName, st.recipeId, count)
   end, "1-click hardware Craft for the active Forever Craft step (auto-selects and crafts from bags)")
@@ -734,13 +838,30 @@ local function ensureCraftBar()
   applyCompactFont(secLbl, 10)
   secLbl:SetPoint("CENTER", 0, 0)
   secLbl:SetText("|cff34d399Stop Cast|r")
+  secureStopBtn:SetScript("PostClick", function()
+    alertState.kind = nil
+    alertState.text = ""
+    alertState.expiresAt = 0
+    alertState.keepRecipe = nil
+    if not inCombat() and ns.lastResult then
+      CraftCompanion.Refresh(ns.lastResult)
+    else
+      pendingCombatRefresh = true
+    end
+  end)
   secureStopBtn:Hide()
   craftBar.secureStopBtn = secureStopBtn
 
   local rescueBtn = makeBtn(craftBar, 64, 18, "+1 Mats", function()
     local a = craftBar._alert
     if not a then return end
-    if a.kind == "rescue_bag" and a.rescueRecipe and ns.PlayerSync then
+    if a.kind == "keep_crafting" and a.keepRecipe and ns.PlayerSync then
+      if not inCombat() and a.keepRecipe.qty and a.keepRecipe.qty > 0 then
+        ns.PlayerSync.CraftRecipe(a.keepRecipe.name, a.keepRecipe.id, a.keepRecipe.qty)
+      else
+        ns.PlayerSync.SelectTradeSkillByName(a.keepRecipe.name, a.keepRecipe.id)
+      end
+    elseif a.kind == "rescue_bag" and a.rescueRecipe and ns.PlayerSync then
       ns.PlayerSync.SelectTradeSkillByName(a.rescueRecipe.name, a.rescueRecipe.id)
     elseif a.kind == "rescue_buy" and a.rescueStep then
       addOneCraftTopUp(a.rescueStep)
@@ -879,6 +1000,51 @@ function CraftCompanion.Refresh(result)
     return
   end
   local opts = result.options
+  local miniShown = (miniFrame and miniFrame:IsShown()) == true
+  local wantBar = (isTradeSkillOpen and not craftBarDismissed) == true
+
+  -- Fast-path when both Mini-HUD and TradeSkill bar are hidden: avoid BuildActionTimeline / bag scans!
+  if not miniShown and not wantBar then
+    if craftBar and craftBar:IsShown() then
+      if inCombat() then
+        pendingCombatRefresh = true
+      else
+        craftBar:Hide()
+      end
+    end
+    -- Keep trackedStep updated cheaply for Auto-Stop boundary detection
+    local liveSkill = ns.PlayerSync and ns.PlayerSync.GetProfessionSkill and ns.PlayerSync.GetProfessionSkill(opts.profession) or nil
+    local steps = result.steps
+    local foundStep, nextStep = nil, nil
+    if steps then
+      for i = 1, #steps do
+        local st = steps[i]
+        if not liveSkill or liveSkill < (st.toSkill or 0) then
+          foundStep = st
+          nextStep = steps[i + 1]
+          break
+        end
+      end
+    end
+    if foundStep then
+      trackedStep = {
+        profession = opts.profession,
+        fromSkill = foundStep.fromSkill,
+        toSkill = foundStep.toSkill,
+        recipeName = foundStep.recipeName,
+        recipeId = foundStep.recipeId,
+        nextRecipeName = nextStep and nextStep.recipeName or nil,
+        extraCrafted = foundStep.extraCrafted or 0,
+      }
+      if liveSkill and not lastSkillByProf[opts.profession] then
+        lastSkillByProf[opts.profession] = liveSkill
+      end
+    else
+      trackedStep = nil
+    end
+    return
+  end
+
   local curAct, nextAct, liveSkill, liveMaxSkill = findCurrentAndNextAction(result)
   local curStep = (curAct and curAct.kind == "craft") and curAct.step or nil
 
@@ -905,9 +1071,10 @@ function CraftCompanion.Refresh(result)
   end
 
   local activeAlert = evaluateShortOneDing(result, curStep, liveSkill)
-  local pinTrainer = (curAct and curAct.kind == "trainer" and curAct.trainer)
-    or (nextAct and nextAct.kind == "trainer" and nextAct.trainer)
+  local pinAct = (curAct and curAct.kind == "trainer" and curAct)
+    or (nextAct and nextAct.kind == "trainer" and nextAct)
     or nil
+  local pinTrainer = pinAct and pinAct.trainer or nil
   local pMeta = ns.PROFESSION_MAP and ns.PROFESSION_MAP[opts.profession]
   local pName = pMeta and pMeta.name or opts.profession
   local skillLabel = liveSkill
@@ -915,7 +1082,7 @@ function CraftCompanion.Refresh(result)
     or string.format("%d->%d", opts.fromSkill, opts.toSkill)
 
   -- 1. Render Floating Mini-HUD (if shown)
-  if miniFrame and miniFrame:IsShown() then
+  if miniShown then
     if inCombat() then
       pendingCombatRefresh = true
     else
@@ -938,33 +1105,39 @@ function CraftCompanion.Refresh(result)
         if ns.GetActiveShoppingLists then
           ahList, vendorList = ns.GetActiveShoppingLists(result)
         end
+        local savedOpts = ForeverCraftCharDB and ForeverCraftCharDB.options
+        local ownedMap = ns.PlayerSync and ns.PlayerSync.GetOwnedCounts and ns.PlayerSync.GetOwnedCounts(savedOpts and savedOpts.useAlts == true) or nil
         local remBuy = 0
         local function countRem(list)
           if not list then return end
           for i = 1, #list do
-            local eff = ns.GetEffectiveShoppingItem and ns.GetEffectiveShoppingItem(list[i])
+            local eff = ns.GetEffectiveShoppingItem and ns.GetEffectiveShoppingItem(list[i], ownedMap)
             if eff and not eff.isDone then remBuy = remBuy + 1 end
           end
         end
         countRem(ahList)
         countRem(vendorList)
-        local sellReady = 0
-        if ns.AHDrawer and ns.AHDrawer.CollectMerchantSellItems then
-          local sSlots = ns.AHDrawer.CollectMerchantSellItems(result)
-          sellReady = sSlots and #sSlots or 0
-        end
 
+        local phaseCraftDone = (not curStep) or (pCount > 1 and activePhase and liveSkill and liveSkill >= (activePhase.toSkill or 300))
         local stageLabel
         if curAct and curAct.kind == "trainer" then
           stageLabel = "|cfff2c95cStage: Visit Trainer|r"
         elseif remBuy > 0 then
           stageLabel = string.format("|cfff2c95cStage: Buy %d mat%s|r", remBuy, remBuy == 1 and "" or "s")
-        elseif curStep then
+        elseif not phaseCraftDone then
           stageLabel = "|cff34d399Stage: Craft|r"
-        elseif sellReady > 0 then
-          stageLabel = string.format("|cff34d399Stage: Vendor %d stack%s|r", sellReady, sellReady == 1 and "" or "s")
         else
-          stageLabel = "|cff34d399Stage: Complete|r"
+          -- Lazy bag scan ONLY when buy & craft are done for this phase!
+          local sellReady = 0
+          if ns.AHDrawer and ns.AHDrawer.CollectMerchantSellItems then
+            local sSlots = ns.AHDrawer.CollectMerchantSellItems(result)
+            sellReady = sSlots and #sSlots or 0
+          end
+          if sellReady > 0 then
+            stageLabel = string.format("|cff34d399Stage: Vendor %d stack%s|r", sellReady, sellReady == 1 and "" or "s")
+          else
+            stageLabel = "|cff34d399Stage: Complete|r"
+          end
         end
         local phasePrefix = (pCount > 1 and activePhase)
           and string.format("P%d/%d (%d->%d) · ", pIdx, pCount, activePhase.fromSkill, activePhase.toSkill)
@@ -987,7 +1160,7 @@ function CraftCompanion.Refresh(result)
         miniFrame.selBtn:Hide()
       elseif curStep then
         local bagCan = ns.PlayerSync and ns.PlayerSync.GetCraftableFromBags(curStep.materials) or 0
-        local totalMake = (curStep.crafts or 0) + (curStep.extraCrafted or 0)
+        local totalMake = computeRemainingCrafts(curStep, liveSkill, opts)
         local bagTag = bagCan == 0 and "|cfff2c95c(have 0)|r" or string.format("(have %d)", bagCan)
         miniFrame.curTitle:SetText("|cfff2c95c" .. curStep.recipeName .. "|r")
         miniFrame.curSub:SetText(string.format("%d->%d · Make ~%d %s", curStep.fromSkill, curStep.toSkill, totalMake, bagTag))
@@ -1014,11 +1187,12 @@ function CraftCompanion.Refresh(result)
           miniFrame.pinBtn:SetPoint("TOPRIGHT", -6, -92)
         end
         miniFrame.pinBtn:Show()
-        if ns.Waypoints then
+        local plan = pinAct and pinAct.plan or nil
+        if not plan and ns.Waypoints then
           local fac = ns.PlayerSync and ns.PlayerSync.GetPlayerFaction() or "alliance"
-          local plan = ns.Waypoints.BuildTrainerPlan(pinTrainer, fac)
-          miniFrame.pinBtn._tooltip = plan and ("Pin " .. pinTrainer.name .. (plan.routeText and ("\n" .. plan.routeText) or ("\n" .. (pinTrainer.zone or ""))) .. (plan.transitHub and "\n(Shift-click for boat or zeppelin hub)" or "")) or "Pin trainer"
+          plan = ns.Waypoints.BuildTrainerPlan(pinTrainer, fac)
         end
+        miniFrame.pinBtn._tooltip = plan and ("Pin " .. pinTrainer.name .. (plan.routeText and ("\n" .. plan.routeText) or ("\n" .. (pinTrainer.zone or ""))) .. (plan.transitHub and "\n(Shift-click for boat or zeppelin hub)" or "")) or "Pin trainer"
       else
         miniFrame.pinBtn:Hide()
       end
@@ -1031,7 +1205,12 @@ function CraftCompanion.Refresh(result)
           if miniFrame.secureStopBtn then miniFrame.secureStopBtn:Show() end
         elseif activeAlert.kind == "keep_crafting" then
           miniFrame.alertTxt:SetText("|cff34d399" .. activeAlert.text .. "|r")
-          miniFrame.rescueBtn:Hide()
+          if activeAlert.keepRecipe then
+            miniFrame.rescueBtn.label:SetText("Select")
+            miniFrame.rescueBtn:Show()
+          else
+            miniFrame.rescueBtn:Hide()
+          end
           if miniFrame.secureStopBtn then miniFrame.secureStopBtn:Hide() end
         elseif activeAlert.kind == "rescue_bag" then
           miniFrame.alertTxt:SetText("|cfff2c95c" .. activeAlert.text .. "|r")
@@ -1054,7 +1233,7 @@ function CraftCompanion.Refresh(result)
   end
 
   -- 2. Render Professions / TradeSkill Companion Bar (if open & matching tracked profession)
-  if isTradeSkillOpen and not craftBarDismissed then
+  if wantBar then
     local openSlug = ns.PlayerSync and ns.PlayerSync.GetOpenProfessionSlug() or nil
     if not openSlug or openSlug ~= opts.profession then
       if craftBar then
@@ -1087,12 +1266,12 @@ function CraftCompanion.Refresh(result)
       if bar.craftBtn then bar.craftBtn:Hide() end
     elseif curStep then
       local bagCan = ns.PlayerSync and ns.PlayerSync.GetCraftableFromBags(curStep.materials) or 0
-      local totalMake = (curStep.crafts or 0) + (curStep.extraCrafted or 0)
+      local totalMake = computeRemainingCrafts(curStep, liveSkill, opts)
       local bagTag = bagCan == 0 and "|cfff2c95c(have 0)|r" or string.format("(have %d)", bagCan)
       bar.topTxt:SetText(string.format("|cfff2c95cFC:|r %s (%d->%d) · Make ~%d %s", curStep.recipeName, curStep.fromSkill, curStep.toSkill, totalMake, bagTag))
       if bar.craftBtn then
-        if bagCan > 0 then
-          local doQty = math.min(bagCan, totalMake)
+        local doQty = math.min(bagCan, totalMake)
+        if bagCan > 0 and doQty >= 1 then
           bar.craftBtn.label:SetText(string.format("Craft %d", doQty))
           bar.craftBtn:Show()
           showCraft = true
@@ -1136,7 +1315,13 @@ function CraftCompanion.Refresh(result)
         end
       elseif activeAlert.kind == "keep_crafting" then
         bar.botTxt:SetText("|cff34d399" .. activeAlert.text .. "|r")
-        bar.rescueBtn:Hide()
+        if activeAlert.keepRecipe and (activeAlert.keepRecipe.qty or 0) > 0 then
+          bar.rescueBtn.label:SetText(string.format("Craft %d", activeAlert.keepRecipe.qty))
+          bar.rescueBtn:Show()
+          showBotBtn = bar.rescueBtn
+        else
+          bar.rescueBtn:Hide()
+        end
         if bar.secureStopBtn then bar.secureStopBtn:Hide() end
       elseif activeAlert.kind == "rescue_bag" then
         bar.botTxt:SetText("|cfff2c95c" .. activeAlert.text .. "|r")
@@ -1193,7 +1378,17 @@ function CraftCompanion.Init()
   end
   combatFrame = CreateFrame("Frame")
   ns.SafeRegisterEvent(combatFrame, "PLAYER_REGEN_ENABLED")
-  combatFrame:SetScript("OnEvent", function()
+  ns.SafeRegisterEvent(combatFrame, "PLAYER_REGEN_DISABLED")
+  combatFrame:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_REGEN_DISABLED" then
+      if miniFrame and miniFrame._isDragging then
+        miniFrame._isDragging = false
+        if not inCombat() then
+          pcall(miniFrame.StopMovingOrSizing, miniFrame)
+        end
+      end
+      return
+    end
     if pendingCombatRefresh then
       pendingCombatRefresh = false
       if craftBar and craftBar.secureStopBtn then

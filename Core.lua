@@ -32,6 +32,10 @@ local DEFAULT_OPTIONS = {
 ns.pendingChange = nil -- { label, applyFn, protectedMats, isUnlockOnly }
 ns.orphanWarning = nil -- { label, items, undoFn }
 ns.lockedScanNotice = nil -- string shown when Scan AH ran while locked
+ns.needsRecompute = false -- set when background/combat events defer solver until view opens or combat ends
+ns.hasEnteredWorld = false -- guards premature ADDON_LOADED sync before PLAYER_ENTERING_WORLD
+
+local EMPTY_TABLE = {}
 
 function ns.Print(msg)
   if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
@@ -39,18 +43,79 @@ function ns.Print(msg)
   end
 end
 
-function ns.SafeRegisterEvent(frame, eventName)
-  if not frame or not frame.RegisterEvent or not eventName then
+-- WoW: Forever 16001 / 12.0 secret-value & kstring guards
+function ns.IsSecret(v)
+  if issecretvalue and issecretvalue(v) then
+    return true
+  end
+  if type(v) == "table" and issecrettable and issecrettable(v) then
+    return true
+  end
+  return false
+end
+
+function ns.CanRead(v)
+  if ns.IsSecret(v) then
     return false
   end
-  if C_EventUtils and C_EventUtils.IsEventValid and not C_EventUtils.IsEventValid(eventName) then
+  if v == nil then
     return false
+  end
+  if type(v) == "table" then
+    if canaccesstable and not canaccesstable(v) then
+      return false
+    end
+    return true
+  end
+  if canaccessvalue and not canaccessvalue(v) then
+    return false
+  end
+  return true
+end
+
+function ns.PlainString(v)
+  if not ns.CanRead(v) or type(v) ~= "string" then
+    return nil
+  end
+  local ok, pos = pcall(string.find, v, "|K", 1, true)
+  if not ok or pos ~= nil then
+    return nil
+  end
+  return v
+end
+
+function ns.PlainNumber(v)
+  if not ns.CanRead(v) or type(v) ~= "number" then
+    return nil
+  end
+  if v ~= v or v == math.huge or v == -math.huge then
+    return nil
+  end
+  return v
+end
+
+function ns.SafeRegisterEvent(frame, eventName)
+  if not frame or not frame.RegisterEvent or type(eventName) ~= "string" or eventName == "" then
+    return false
+  end
+  if C_EventUtils and C_EventUtils.IsEventValid then
+    local okValid, isValid = pcall(C_EventUtils.IsEventValid, eventName)
+    if okValid and not isValid then
+      return false
+    end
   end
   local ok = pcall(frame.RegisterEvent, frame, eventName)
   return ok
 end
 
+local function inCombat()
+  return InCombatLockdown and InCombatLockdown() == true or false
+end
+
 local function deepCopy(val, seen)
+  if ns.IsSecret(val) or (val ~= nil and not ns.CanRead(val)) then
+    return nil
+  end
   if type(val) ~= "table" then
     return val
   end
@@ -61,9 +126,41 @@ local function deepCopy(val, seen)
   local copy = {}
   seen[val] = copy
   for k, v in pairs(val) do
-    copy[deepCopy(k, seen)] = deepCopy(v, seen)
+    if ns.CanRead(k) and (v == nil or ns.CanRead(v)) then
+      local ck = deepCopy(k, seen)
+      if ck ~= nil then
+        copy[ck] = deepCopy(v, seen)
+      end
+    end
   end
   return copy
+end
+
+local function shallowCopyTable(src)
+  local out = {}
+  if type(src) == "table" then
+    for k, v in pairs(src) do
+      out[k] = v
+    end
+  end
+  return out
+end
+
+local function cloneShopListWithOwned(list, owned, useBags)
+  if type(list) ~= "table" then
+    return {}, 0
+  end
+  local out = {}
+  local savings = 0
+  for i = 1, #list do
+    local it = shallowCopyTable(list[i])
+    it.owned = owned[it.itemId] or 0
+    it.toBuy = useBags and math.max(0, (it.quantity or 0) - it.owned) or (it.quantity or 0)
+    it.remainingCost = (it.unitPrice or 0) * it.toBuy
+    savings = savings + ((it.totalCost or 0) - it.remainingCost)
+    out[i] = it
+  end
+  return out, savings
 end
 
 local function initSavedVariables()
@@ -79,7 +176,7 @@ local function initSavedVariables()
   if type(ForeverCraftDB.altActiveRoutes) ~= "table" then
     ForeverCraftDB.altActiveRoutes = {}
   end
-  if ForeverCraftDB.minimapAngle == nil then
+  if not ns.PlainNumber(ForeverCraftDB.minimapAngle) then
     ForeverCraftDB.minimapAngle = 220
   end
 
@@ -97,6 +194,12 @@ local function initSavedVariables()
     if ForeverCraftCharDB.options[k] == nil then
       ForeverCraftCharDB.options[k] = v
     end
+  end
+  if not ns.PlainNumber(ForeverCraftCharDB.options.fromSkill) then
+    ForeverCraftCharDB.options.fromSkill = DEFAULT_OPTIONS.fromSkill
+  end
+  if not ns.PlainNumber(ForeverCraftCharDB.options.toSkill) then
+    ForeverCraftCharDB.options.toSkill = DEFAULT_OPTIONS.toSkill
   end
   if type(ForeverCraftCharDB.bankCounts) ~= "table" then
     ForeverCraftCharDB.bankCounts = {}
@@ -119,33 +222,48 @@ local function initSavedVariables()
   if type(ForeverCraftCharDB.pinnedSegments) ~= "table" then
     ForeverCraftCharDB.pinnedSegments = {}
   end
+  if ForeverCraftCharDB.knownRecipes ~= nil and type(ForeverCraftCharDB.knownRecipes) ~= "table" then
+    ForeverCraftCharDB.knownRecipes = {}
+  end
+  local locked = ForeverCraftCharDB.lockedRoute
+  if locked ~= nil then
+    if type(locked) ~= "table"
+      or type(locked.steps) ~= "table"
+      or #locked.steps == 0
+      or type(locked.options) ~= "table"
+      or type(locked.totals) ~= "table"
+    then
+      ForeverCraftCharDB.lockedRoute = nil
+    end
+  end
 end
 
 local function getOwnedForOptions(opts)
   if not ns.PlayerSync then
-    return {}
+    return EMPTY_TABLE
   end
   return ns.PlayerSync.GetOwnedCounts(opts and opts.useAlts == true)
 end
 
 --- Unified shopping item status combining bags+bank(+alts), session AH purchases in mail,
 --- manual check-offs, and any bad-RNG top-up quantities.
-function ns.GetEffectiveShoppingItem(item)
+function ns.GetEffectiveShoppingItem(item, liveMapOverride)
   if not item then
     return nil
   end
   local opts = ForeverCraftCharDB and ForeverCraftCharDB.options
   local useBags = opts and opts.useBags ~= false
-  local manualMap = ForeverCraftCharDB and ForeverCraftCharDB.manualChecked or {}
-  local mailMap = ForeverCraftCharDB and ForeverCraftCharDB.inMailCounts or {}
-  local topUpMap = ForeverCraftCharDB and ForeverCraftCharDB.extraTopUps or {}
+  local manualMap = (ForeverCraftCharDB and ForeverCraftCharDB.manualChecked) or EMPTY_TABLE
+  local mailMap = (ForeverCraftCharDB and ForeverCraftCharDB.inMailCounts) or EMPTY_TABLE
+  local topUpMap = (ForeverCraftCharDB and ForeverCraftCharDB.extraTopUps) or EMPTY_TABLE
 
   local owned = item.owned or 0
-  if ns.PlayerSync then
-    local liveMap = getOwnedForOptions(opts)
-    if liveMap and liveMap[item.itemId] ~= nil then
-      owned = liveMap[item.itemId]
-    end
+  local liveMap = liveMapOverride
+  if liveMap == nil and ns.PlayerSync then
+    liveMap = getOwnedForOptions(opts)
+  end
+  if type(liveMap) == "table" then
+    owned = liveMap[item.itemId] or 0
   end
 
   local inMail = mailMap[item.itemId] or 0
@@ -180,7 +298,12 @@ end
 ----------------------------------------------------------------------
 function ns.IsRouteLocked(professionSlug)
   local locked = ForeverCraftCharDB and ForeverCraftCharDB.lockedRoute
-  if type(locked) ~= "table" or not locked.steps or #locked.steps == 0 then
+  if type(locked) ~= "table"
+    or type(locked.steps) ~= "table"
+    or #locked.steps == 0
+    or type(locked.options) ~= "table"
+    or type(locked.totals) ~= "table"
+  then
     return false
   end
   local targetProf = professionSlug or (ForeverCraftCharDB.options and ForeverCraftCharDB.options.profession)
@@ -239,15 +362,34 @@ local function formatMatPreview(items, maxShow)
   return table.concat(parts, ", ")
 end
 
-function ns.LockCurrentRoute(reason)
-  if not ForeverCraftCharDB or not ns.lastResult or not ns.lastResult.steps or #ns.lastResult.steps == 0 then
+function ns.LockCurrentRoute(reason, skipRecompute)
+  if not ForeverCraftCharDB
+    or not ns.lastResult
+    or type(ns.lastResult.steps) ~= "table"
+    or #ns.lastResult.steps == 0
+    or type(ns.lastResult.options) ~= "table"
+    or type(ns.lastResult.totals) ~= "table"
+  then
     return false
   end
   local snap = deepCopy(ns.lastResult)
+  if type(snap) ~= "table" then
+    return false
+  end
   snap.phasePlan = nil -- recomputed dynamically on budget/bag updates
-  snap.profession = snap.options and snap.options.profession or ForeverCraftCharDB.options.profession
+  snap.preFlightAlerts = nil -- recomputed dynamically on bag/level updates
+  snap.routeBounds = nil -- planning-only style bounds (not needed while locked)
+  if type(snap.steps) == "table" then
+    for i = 1, #snap.steps do
+      if type(snap.steps[i]) == "table" then
+        snap.steps[i].alternatives = nil
+      end
+    end
+  end
+  snap.profession = (snap.options and snap.options.profession) or (ForeverCraftCharDB.options and ForeverCraftCharDB.options.profession)
   snap.lockedAt = time and time() or 0
   snap.lockReason = reason or "manual"
+  snap.completedAnnounced = nil
   ForeverCraftCharDB.lockedRoute = snap
   ns.pendingChange = nil
   ns.orphanWarning = nil
@@ -261,17 +403,20 @@ function ns.LockCurrentRoute(reason)
     ns.Print("|cff34d399Route locked!|r Your recipe steps and shopping list are protected while you buy and craft.")
   end
 
-  ns.RecomputeAndRender()
+  if not skipRecompute then
+    ns.RecomputeAndRender()
+  end
   return true
 end
 
 function ns.AutoLockRouteOnPurchase(reason)
   if not ForeverCraftCharDB or ns.IsRouteLocked() then
-    return
+    return false
   end
   if ns.lastResult and ns.lastResult.steps and #ns.lastResult.steps > 0 then
-    ns.LockCurrentRoute(reason or "auto_purchase")
+    return ns.LockCurrentRoute(reason or "auto_purchase") == true
   end
+  return false
 end
 
 function ns.UnlockRouteNow(silent)
@@ -341,6 +486,7 @@ function ns.RequestOptionChange(label, applyFn)
   local prevOpts = deepCopy(ForeverCraftCharDB and ForeverCraftCharDB.options or {})
   local prevDisps = deepCopy(ForeverCraftCharDB and ForeverCraftCharDB.itemDispositions or {})
   local prevPins = deepCopy(ForeverCraftCharDB and ForeverCraftCharDB.pinnedSegments or {})
+  local prevExcluded = deepCopy(ForeverCraftCharDB and ForeverCraftCharDB.excludedItems or {})
   local prevProtected = ns.GetProtectedRouteMats(ns.lastResult)
 
   ns.pendingChange = nil
@@ -378,6 +524,7 @@ function ns.RequestOptionChange(label, applyFn)
             ForeverCraftCharDB.options = prevOpts
             ForeverCraftCharDB.itemDispositions = prevDisps
             ForeverCraftCharDB.pinnedSegments = prevPins
+            ForeverCraftCharDB.excludedItems = prevExcluded
           end
           ns.orphanWarning = nil
           ns.RecomputeAndRender()
@@ -442,8 +589,9 @@ function ns.ToggleManualCheck(itemId)
     ns.RefreshAllViews()
   else
     ForeverCraftCharDB.manualChecked[itemId] = true
-    ns.AutoLockRouteOnPurchase("auto_check")
-    ns.RefreshAllViews()
+    if not ns.AutoLockRouteOnPurchase("auto_check") then
+      ns.RefreshAllViews()
+    end
   end
 end
 
@@ -453,8 +601,9 @@ function ns.RecordInMailPurchase(itemId, qty)
   end
   ForeverCraftCharDB.inMailCounts = ForeverCraftCharDB.inMailCounts or {}
   ForeverCraftCharDB.inMailCounts[itemId] = (ForeverCraftCharDB.inMailCounts[itemId] or 0) + qty
-  ns.AutoLockRouteOnPurchase("auto_purchase")
-  ns.RefreshAllViews()
+  if not ns.AutoLockRouteOnPurchase("auto_purchase") then
+    ns.RefreshAllViews()
+  end
 end
 
 function ns.ClearInMailCounts()
@@ -483,7 +632,7 @@ function ns.HasShoppingOverrides()
     or (type(ForeverCraftCharDB.extraTopUps) == "table" and next(ForeverCraftCharDB.extraTopUps) ~= nil)
 end
 
-function ns.AddExtraTopUp(itemId, qty)
+function ns.AddExtraTopUp(itemId, qty, skipRefresh)
   if not ForeverCraftCharDB or not itemId or not qty or qty <= 0 then
     return
   end
@@ -492,7 +641,9 @@ function ns.AddExtraTopUp(itemId, qty)
   if ForeverCraftCharDB.manualChecked then
     ForeverCraftCharDB.manualChecked[itemId] = nil
   end
-  ns.RefreshAllViews()
+  if not skipRefresh then
+    ns.RefreshAllViews()
+  end
 end
 
 function ns.ClearExtraTopUps()
@@ -561,6 +712,7 @@ function ns.ExcludeItemAndReroute(itemId, itemName)
     return
   end
   local hadLocked = ns.IsRouteLocked()
+  local prevLocked = hadLocked and ForeverCraftCharDB.lockedRoute or nil
   ForeverCraftCharDB.excludedItems = ForeverCraftCharDB.excludedItems or {}
   ForeverCraftCharDB.excludedItems[itemId] = true
   if hadLocked then
@@ -568,9 +720,24 @@ function ns.ExcludeItemAndReroute(itemId, itemName)
   end
   ns.pendingChange = nil
   ns.RecomputeAndRender()
+  if not ns.lastResult or type(ns.lastResult.steps) ~= "table" or #ns.lastResult.steps == 0 then
+    -- Roll back exclusion & restore previous locked route if no valid alternate route exists
+    ForeverCraftCharDB.excludedItems[itemId] = nil
+    if hadLocked and prevLocked then
+      ForeverCraftCharDB.lockedRoute = prevLocked
+    end
+    ns.RecomputeAndRender()
+    ns.Print(string.format(
+      "|cffff6b6bCannot skip %s:|r no alternative route exists without it.",
+      tostring(itemName or ("Item " .. tostring(itemId)))
+    ))
+    return
+  end
   if hadLocked then
-    -- Re-lock the freshly re-routed plan so previously bought mats stay protected!
-    ns.LockCurrentRoute("reroute")
+    -- Re-lock the freshly re-routed plan without a duplicate solve/render pass
+    ns.LockCurrentRoute("reroute", true)
+    ns.lastResult.isLocked = true
+    ns.RefreshAllViews()
   end
   ns.Print(string.format(
     "|cfff2c95cSkipped & Re-routed around %s|r — updated shopping list to the next-cheapest path.",
@@ -714,10 +881,15 @@ local function publishAltNeeds(result)
   if type(ForeverCraftDB) ~= "table" or not ns.PlayerSync or not result then
     return
   end
+  if ns.PlayerSync.HasValidIdentity and not ns.PlayerSync.HasValidIdentity() then
+    return
+  end
   ForeverCraftDB.altActiveRoutes = ForeverCraftDB.altActiveRoutes or {}
   local rfKey = ns.PlayerSync.GetRealmFactionKey()
   ForeverCraftDB.altActiveRoutes[rfKey] = ForeverCraftDB.altActiveRoutes[rfKey] or {}
   local me = ns.PlayerSync.GetCurrentCharacterName()
+  local myOwnedMap = ns.PlayerSync.GetOwnedCounts(false)
+  local inMailMap = (ForeverCraftCharDB and ForeverCraftCharDB.inMailCounts) or EMPTY_TABLE
 
   local ahList, vendorList = ns.GetActiveShoppingLists(result)
   local needed = {}
@@ -726,8 +898,8 @@ local function publishAltNeeds(result)
     for i = 1, #list do
       local it = list[i]
       -- Compute personal bags+bank+mail deficit (excluding other alts so alts know what to mail!)
-      local myOwned = (ns.PlayerSync.GetOwnedCounts(false)[it.itemId] or 0)
-      local inMail = (ForeverCraftCharDB and ForeverCraftCharDB.inMailCounts and ForeverCraftCharDB.inMailCounts[it.itemId]) or 0
+      local myOwned = myOwnedMap[it.itemId] or 0
+      local inMail = inMailMap[it.itemId] or 0
       local short = math.max(0, (it.quantity or 0) - myOwned - inMail)
       if short > 0 then
         needed[it.itemId] = { qty = short, name = it.name }
@@ -780,12 +952,14 @@ end
 
 --- Sync character skills, bags, and faction.
 --- Never hijacks the user's selected profession tab or breaks a locked route.
-function ns.SyncCharacterToWizard(isUserTriggered, allowInitialPick)
+function ns.SyncCharacterToWizard(isUserTriggered, allowInitialPick, skipHardwareRefresh)
   if not ns.PlayerSync or not ForeverCraftCharDB then
     return nil
   end
-  ns.PlayerSync.RefreshSkills()
-  ns.PlayerSync.RefreshBags()
+  if not skipHardwareRefresh then
+    ns.PlayerSync.RefreshSkills()
+    ns.PlayerSync.RefreshBags()
+  end
   if ns.RefreshDefaultSnapshotForPlayer then
     ns.RefreshDefaultSnapshotForPlayer()
   end
@@ -894,29 +1068,22 @@ function ns.RecomputeAndRender()
   local result
 
   if ns.IsRouteLocked(opts.profession) then
-    -- Serve frozen locked route (recipes & quantities never drift), updating live owned counts & phases!
-    result = deepCopy(ForeverCraftCharDB.lockedRoute)
+    -- Serve frozen locked route (recipes & quantities never drift), shallow-copying only mutable shopping/totals!
+    local locked = ForeverCraftCharDB.lockedRoute
+    result = shallowCopyTable(locked)
     result.isLocked = true
+    result.options = shallowCopyTable(locked.options)
     result.options.useBags = opts.useBags
     result.options.bagAware = (opts.useBags == true) and (opts.bagAware == true)
     result.options.useAlts = opts.useAlts
-    local bagSavings = 0
-    local function refreshOwned(list)
-      if not list then return end
-      for i = 1, #list do
-        local it = list[i]
-        it.owned = owned[it.itemId] or 0
-        it.toBuy = opts.useBags and math.max(0, (it.quantity or 0) - it.owned) or (it.quantity or 0)
-        it.remainingCost = (it.unitPrice or 0) * it.toBuy
-        bagSavings = bagSavings + ((it.totalCost or 0) - it.remainingCost)
-      end
-    end
-    refreshOwned(result.ahShoppingList)
-    refreshOwned(result.vendorShoppingList)
-    if result.totals then
-      result.totals.bagSavings = bagSavings
-      result.totals.outOfPocketNet = (result.totals.netCost or 0) - (opts.useBags and bagSavings or 0)
-    end
+    local ahList, ahSavings = cloneShopListWithOwned(locked.ahShoppingList, owned, opts.useBags)
+    local vendList, vendSavings = cloneShopListWithOwned(locked.vendorShoppingList, owned, opts.useBags)
+    result.ahShoppingList = ahList
+    result.vendorShoppingList = vendList
+    local bagSavings = ahSavings + vendSavings
+    result.totals = shallowCopyTable(locked.totals)
+    result.totals.bagSavings = opts.useBags and bagSavings or 0
+    result.totals.outOfPocketNet = (result.totals.netCost or 0) - (opts.useBags and bagSavings or 0)
   else
     local faction = ns.PlayerSync and ns.PlayerSync.GetPlayerFaction() or "alliance"
     local profPins = ForeverCraftCharDB.pinnedSegments and ForeverCraftCharDB.pinnedSegments[opts.profession] or nil
@@ -965,6 +1132,7 @@ function ns.RecomputeAndRender()
 
   ns.lastResult = result
   ns.currentResult = result
+  ns.needsRecompute = false
   publishAltNeeds(result)
   ns.RefreshAllViews()
 end
@@ -980,8 +1148,9 @@ function ns.OnScanProgress(progress)
   end
 end
 
-function ns.OnPricesUpdated()
-  if ns.IsRouteLocked() then
+function ns.OnPricesUpdated(opts)
+  local silentLock = type(opts) == "table" and opts.silentLockNotice == true
+  if ns.IsRouteLocked() and not silentLock then
     ns.lockedScanNotice = "AH prices updated. Route stayed locked to protect bought mats (click Unlock to re-optimize)."
     ns.Print("|cfff2c95cAH prices saved.|r Your active route stayed |cff34d399Locked|r so bought mats aren't stranded (click Unlock to re-optimize).")
   end
@@ -989,7 +1158,10 @@ function ns.OnPricesUpdated()
 end
 
 function ns.OnDataPackLoaded()
-  if ForeverCraftCharDB then
+  if ns.Waypoints and ns.Waypoints.InvalidateCache then
+    ns.Waypoints.InvalidateCache()
+  end
+  if ForeverCraftCharDB and ns.hasEnteredWorld then
     ns.SyncCharacterToWizard(false, true)
   end
 end
@@ -1001,7 +1173,8 @@ function ns.OnPlayerSynced(reason)
   local opts = ForeverCraftCharDB.options
 
   if reason == "init" then
-    ns.SyncCharacterToWizard(false, true)
+    ns.hasEnteredWorld = true
+    ns.SyncCharacterToWizard(false, true, true)
     if ForeverCraftCharDB.miniShown and ns.CraftCompanion and ns.CraftCompanion.ShowMini then
       ns.CraftCompanion.ShowMini()
     end
@@ -1009,16 +1182,23 @@ function ns.OnPlayerSynced(reason)
   end
 
   if reason == "zone" then
+    ns.hasEnteredWorld = true
+    if inCombat() then
+      ns.needsRecompute = true
+      return
+    end
     ns.RefreshAllViews()
     return
   end
 
-  if not ForeverCraftCharDB.initialized and (reason == "skill" or reason == "tradeskill_show") then
-    ns.SyncCharacterToWizard(false, true)
-  end
-
   if reason == "tradeskill_show" and ns.CraftCompanion and ns.CraftCompanion.SetTradeSkillOpen then
     ns.CraftCompanion.SetTradeSkillOpen(true)
+  end
+
+  local didSyncInit = false
+  if not ForeverCraftCharDB.initialized and (reason == "skill" or reason == "tradeskill_show") then
+    ns.SyncCharacterToWizard(false, true, true)
+    didSyncInit = true
   end
 
   if (reason == "skill" or reason == "tradeskill_show") and ns.PlayerSync then
@@ -1029,22 +1209,31 @@ function ns.OnPlayerSynced(reason)
     if not ns.IsRouteLocked() and opts.autoSkill and liveSkill and liveSkill < opts.toSkill then
       opts.fromSkill = math.max(1, math.min(299, liveSkill))
     end
-    -- Auto-unlock when player reaches their locked target skill!
+    -- Announce locked route completion once without spamming every skill/TradeSkill event
     if ns.IsRouteLocked() and liveSkill and ForeverCraftCharDB.lockedRoute and ForeverCraftCharDB.lockedRoute.options then
       if liveSkill >= (ForeverCraftCharDB.lockedRoute.options.toSkill or 300) then
-        ns.Print("|cff34d399Target skill reached!|r Locked route complete.")
+        if not ForeverCraftCharDB.lockedRoute.completedAnnounced then
+          ForeverCraftCharDB.lockedRoute.completedAnnounced = true
+          ns.Print("|cff34d399Target skill reached!|r Locked route complete — click Unlock when ready to plan another profession.")
+        end
       end
     end
   end
 
-  local needsCompute = (ns.UI and ns.UI.IsShown and ns.UI.IsShown())
+  if didSyncInit then
+    return
+  end
+
+  local anyViewActive = (ns.UI and ns.UI.IsShown and ns.UI.IsShown())
     or (ns.AHDrawer and ns.AHDrawer.IsActive and ns.AHDrawer.IsActive())
     or (ns.CraftCompanion and ns.CraftCompanion.IsActive and ns.CraftCompanion.IsActive())
-    or (reason == "skill" or reason == "tradeskill_show" or reason == "bags")
 
-  if needsCompute then
-    ns.RecomputeAndRender()
+  if not anyViewActive or inCombat() then
+    ns.needsRecompute = true
+    return
   end
+
+  ns.RecomputeAndRender()
 end
 
 local function registerSlashCommands()
@@ -1129,20 +1318,24 @@ end
 if CreateFrame then
   local boot = CreateFrame("Frame")
   ns.SafeRegisterEvent(boot, "ADDON_LOADED")
-  boot:SetScript("OnEvent", function(self, _, loadedName)
-    if loadedName ~= addonName then
+  ns.SafeRegisterEvent(boot, "PLAYER_REGEN_ENABLED")
+  boot:SetScript("OnEvent", function(self, event, loadedName)
+    if event == "PLAYER_REGEN_ENABLED" then
+      if ns.needsRecompute then
+        local anyViewActive = (ns.UI and ns.UI.IsShown and ns.UI.IsShown())
+          or (ns.AHDrawer and ns.AHDrawer.IsActive and ns.AHDrawer.IsActive())
+          or (ns.CraftCompanion and ns.CraftCompanion.IsActive and ns.CraftCompanion.IsActive())
+        if anyViewActive then
+          ns.RecomputeAndRender()
+        end
+      end
+      return
+    end
+    if event ~= "ADDON_LOADED" or loadedName ~= addonName then
       return
     end
     self:UnregisterEvent("ADDON_LOADED")
     initSavedVariables()
-    -- Attempt to load ForeverCraft_Data if installed as optional/LOD sibling
-    if not ns.DataPackLoaded then
-      if C_AddOns and C_AddOns.LoadAddOn then
-        pcall(C_AddOns.LoadAddOn, "ForeverCraft_Data")
-      elseif LoadAddOn then
-        pcall(LoadAddOn, "ForeverCraft_Data")
-      end
-    end
     registerSlashCommands()
     if ns.MinimapButton then
       safeInit("MinimapButton", ns.MinimapButton.Init)
@@ -1158,6 +1351,14 @@ if CreateFrame then
     end
     if ns.CraftCompanion then
       safeInit("CraftCompanion", ns.CraftCompanion.Init)
+    end
+    -- Attempt to load ForeverCraft_Data if installed as optional/LOD sibling
+    if not ns.DataPackLoaded then
+      if C_AddOns and C_AddOns.LoadAddOn then
+        pcall(C_AddOns.LoadAddOn, "ForeverCraft_Data")
+      elseif LoadAddOn then
+        pcall(LoadAddOn, "ForeverCraft_Data")
+      end
     end
     local packNote = ns.DataPackLoaded and "Data Pack active" or "No Data Pack loaded"
     ns.Print("Loaded v" .. tostring(ns.ADDON_VERSION or "1.4.0") .. " (" .. packNote .. ") - click |cfff2c95cFC|r minimap button or type |cffeef1f8/fc|r.")

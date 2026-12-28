@@ -15,6 +15,7 @@ local MAX_MAIL_ATTACHMENTS = 12
 local C = {
   bgCanvas  = { 0.078, 0.063, 0.051, 0.98 }, -- #14100d warm dark soot shell
   bgPanel   = { 0.098, 0.075, 0.055, 0.98 }, -- #19130e warm dark bronze slat
+  bgPanelAlt = { 0.072, 0.056, 0.043, 0.96 }, -- alternating dark row slat
   bgInset   = { 0.051, 0.039, 0.031, 1.00 }, -- #0d0a08 recessed soot well
   bgHover   = { 0.175, 0.130, 0.088, 1.00 }, -- warm bronze hover
   bgActive  = { 0.235, 0.165, 0.095, 1.00 }, -- warm amber-bronze active
@@ -60,9 +61,12 @@ local merchantBuyLocked = false
 local merchantSellLocked = false
 local merchantDismissed = false
 local bankWithdrawSlots = {}
+local bankWithdrawLocked = false
+local bankRefreshPending = false
 local bankDismissed = false
 local mailAltPlan = nil
 local mailDeSlots = {}
+local mailAttachLocked = false
 local mailDismissed = false
 local nonCommodityItems = {}
 local pendingAutoSearchItemId = nil
@@ -72,6 +76,7 @@ local buyState = {
   selectedItemId = nil,
   status = "idle", -- "idle" | "searching" | "quoting" | "ready" | "confirming"
   stateStartedAt = 0,
+  watchdogSeq = 0,
   searchedItemId = nil,
   liveAvailable = 0,
   liveUnitPrice = 0,
@@ -85,6 +90,74 @@ local buyState = {
   statusMsg = "",
 }
 
+local function inCombat()
+  return InCombatLockdown and InCombatLockdown() == true or false
+end
+
+local function isSecret(v)
+  if ns.IsSecret then
+    return ns.IsSecret(v)
+  end
+  if issecretvalue then
+    local ok, s = pcall(issecretvalue, v)
+    if ok and s then return true end
+  end
+  if type(v) == "table" and issecrettable then
+    local ok, s = pcall(issecrettable, v)
+    if ok and s then return true end
+  end
+  return false
+end
+
+local function plainNumber(v)
+  if ns.PlainNumber then
+    local n = ns.PlainNumber(v)
+    if type(n) == "number" and n == n and n < math.huge and n > -math.huge then
+      return n
+    end
+    return nil
+  end
+  if isSecret(v) then return nil end
+  if type(v) == "number" and v == v and v < math.huge and v > -math.huge then
+    return v
+  end
+  return nil
+end
+
+local function hasTemplate(name)
+  return C_XMLUtil and type(C_XMLUtil.GetTemplateInfo) == "function" and C_XMLUtil.GetTemplateInfo(name) ~= nil
+end
+
+local function utf8Truncate(str, maxChars)
+  if type(str) ~= "string" or maxChars <= 0 then
+    return ""
+  end
+  local len = #str
+  if len <= maxChars then
+    return str
+  end
+  local count = 0
+  local i = 1
+  while i <= len do
+    local b = string.byte(str, i)
+    local step = (b >= 240 and 4) or (b >= 224 and 3) or (b >= 192 and 2) or 1
+    count = count + 1
+    if count > maxChars then
+      return str:sub(1, i - 1)
+    end
+    i = i + step
+  end
+  return str
+end
+
+local function getOwnedMapForShopping()
+  if not ns.PlayerSync or not ns.PlayerSync.GetOwnedCounts then
+    return nil
+  end
+  local opts = ForeverCraftCharDB and ForeverCraftCharDB.options
+  return ns.PlayerSync.GetOwnedCounts(opts and opts.useAlts == true)
+end
+
 local function makeBox(frameType, name, parent, template)
   local tpl = template
   if BackdropTemplateMixin then
@@ -95,7 +168,10 @@ end
 
 local function stylePanel(frame, bg, border)
   if frame and frame.SetBackdrop then
-    frame:SetBackdrop(SOLID_BACKDROP)
+    if frame._backdropApplied ~= SOLID_BACKDROP then
+      frame:SetBackdrop(SOLID_BACKDROP)
+      frame._backdropApplied = SOLID_BACKDROP
+    end
     frame:SetBackdropColor(bg[1], bg[2], bg[3], bg[4] or 1)
     frame:SetBackdropBorderColor(border[1], border[2], border[3], border[4] or 1)
   end
@@ -183,6 +259,27 @@ local function supportsCommodityBuy()
     and type(C_AuctionHouse.ConfirmCommoditiesPurchase) == "function"
 end
 
+local function armBuyWatchdog()
+  buyState.watchdogSeq = (buyState.watchdogSeq or 0) + 1
+  local seq = buyState.watchdogSeq
+  if C_Timer and C_Timer.After then
+    C_Timer.After(5.1, function()
+      local now = GetTime and GetTime() or 0
+      if seq ~= buyState.watchdogSeq then
+        return
+      end
+      if (now - (buyState.stateStartedAt or 0)) < 5.0 then
+        return
+      end
+      if buyState.status == "searching" or buyState.status == "quoting" or buyState.status == "confirming" then
+        local wasSearch = (buyState.status == "searching")
+        resetQuote("AH request timed out — click again.", wasSearch)
+        AHDrawer.Refresh(ns.lastResult)
+      end
+    end)
+  end
+end
+
 local function requestCommoditySearch(itemId)
   if not isAHVisible or not itemId or not supportsCommodityBuy() or nonCommodityItems[itemId] then
     return false
@@ -208,6 +305,8 @@ local function requestCommoditySearch(itemId)
   if not ok then
     buyState.status = "idle"
     buyState.stateStartedAt = 0
+  else
+    armBuyWatchdog()
   end
   return ok
 end
@@ -216,22 +315,27 @@ local function summarizeCommodityResults(itemId, neededQty)
   if not itemId or not C_AuctionHouse or not C_AuctionHouse.GetNumCommoditySearchResults or not C_AuctionHouse.GetCommoditySearchResultInfo then
     return 0, 0, 0
   end
-  local num = C_AuctionHouse.GetNumCommoditySearchResults(itemId) or 0
+  local okNum, rawNum = pcall(C_AuctionHouse.GetNumCommoditySearchResults, itemId)
+  local num = (okNum and plainNumber(rawNum)) or 0
   local totalAvail = 0
   local filled = 0
   local totalCost = 0
   local firstUnit = 0
   for i = 1, num do
-    local info = C_AuctionHouse.GetCommoditySearchResultInfo(itemId, i)
-    if info and info.unitPrice and info.unitPrice > 0 and info.quantity and info.quantity > 0 then
-      if firstUnit == 0 then
-        firstUnit = info.unitPrice
-      end
-      totalAvail = totalAvail + info.quantity
-      if filled < neededQty then
-        local take = math.min(neededQty - filled, info.quantity)
-        totalCost = totalCost + take * info.unitPrice
-        filled = filled + take
+    local okInfo, info = pcall(C_AuctionHouse.GetCommoditySearchResultInfo, itemId, i)
+    if okInfo and type(info) == "table" and not isSecret(info) then
+      local up = plainNumber(info.unitPrice)
+      local qty = plainNumber(info.quantity)
+      if up and up > 0 and qty and qty > 0 then
+        if firstUnit == 0 then
+          firstUnit = up
+        end
+        totalAvail = totalAvail + qty
+        if filled < neededQty then
+          local take = math.min(neededQty - filled, qty)
+          totalCost = totalCost + take * up
+          filled = filled + take
+        end
       end
     end
   end
@@ -254,10 +358,11 @@ local function getRemainingAHItems(result)
   if not ahList then
     return out, doneList, 0, 0, activePhase
   end
+  local ownedMap = getOwnedMapForShopping()
   local totalRemCost = 0
   local inMailTotal = 0
   for i = 1, #ahList do
-    local eff = ns.GetEffectiveShoppingItem(ahList[i])
+    local eff = ns.GetEffectiveShoppingItem(ahList[i], ownedMap)
     if eff then
       if eff.inMail > 0 then
         inMailTotal = inMailTotal + 1
@@ -357,7 +462,11 @@ local function pushToAuctionator()
     end
   end
   if type(Auctionator.API.v1.MultiSearch) == "function" then
-    pcall(Auctionator.API.v1.MultiSearch, "ForeverCraft", terms)
+    local ok = pcall(Auctionator.API.v1.MultiSearch, "ForeverCraft", terms)
+    if ok then
+      buyState.statusMsg = string.format("Sent %d items to Auctionator Shopping.", #terms)
+      AHDrawer.Refresh(ns.lastResult)
+    end
   end
 end
 
@@ -407,6 +516,16 @@ local function handlePrimaryBuyClick()
 
   -- Step 2: Confirm locked commodity quote (hardware event #2)
   if buyState.status == "ready" and buyState.pendingItemId == target.itemId and buyState.pendingQty == buyQty then
+    local money = nil
+    if GetMoney then
+      local okM, m = pcall(GetMoney)
+      if okM then money = plainNumber(m) end
+    end
+    if money and buyState.quotedTotalPrice > 0 and money < buyState.quotedTotalPrice then
+      resetQuote("Not enough gold (" .. ns.Pricing.FormatCopperPlain(buyState.quotedTotalPrice) .. " needed).")
+      AHDrawer.Refresh(ns.lastResult)
+      return
+    end
     buyState.status = "confirming"
     buyState.stateStartedAt = now
     buyState.statusMsg = "Purchasing " .. buyQty .. "x " .. target.name .. "..."
@@ -418,6 +537,8 @@ local function handlePrimaryBuyClick()
         ns.PriceSource.SearchItemInAH(target.name, target.itemId)
       end
       AHDrawer.Refresh(ns.lastResult)
+    else
+      armBuyWatchdog()
     end
     return
   end
@@ -441,12 +562,13 @@ local function handlePrimaryBuyClick()
 
   local ok = pcall(C_AuctionHouse.StartCommoditiesPurchase, target.itemId, buyQty)
   if not ok then
-    nonCommodityItems[target.itemId] = true
-    resetQuote("Not a commodity — opened in AH search.", true)
+    resetQuote("Quote unavailable — opened in AH search.", true)
     if ns.PriceSource then
       ns.PriceSource.SearchItemInAH(target.name, target.itemId)
     end
     AHDrawer.Refresh(ns.lastResult)
+  else
+    armBuyWatchdog()
   end
 end
 
@@ -488,9 +610,10 @@ local function ensureDrawer()
   local scanBtn = makeBtn(hdr, 44, 20, "Scan", function()
     if ns.PriceSource then
       local opts = ForeverCraftCharDB and ForeverCraftCharDB.options
-      ns.PriceSource.StartScan(opts and opts.profession or "tailoring", IsShiftKeyDown and IsShiftKeyDown())
+      local mode = (IsShiftKeyDown and IsShiftKeyDown()) and "full" or false
+      ns.PriceSource.StartScan(opts and opts.profession or "tailoring", mode)
     end
-  end, "Run live AH scan (Shift-click for fast profession-only scan)")
+  end, "Run Smart profession AH scan (Shift-click for Full AH Replicate scan)")
   scanBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
   drawer.scanBtn = scanBtn
 
@@ -555,15 +678,39 @@ local function ensureDrawer()
   statusTxt:SetTextColor(C.textMute[1], C.textMute[2], C.textMute[3])
   drawer.statusTxt = statusTxt
 
-  -- Scrollable shopping list
-  local scroll = CreateFrame("ScrollFrame", "ForeverCraftAHDrawerScroll", drawer, "UIPanelScrollFrameTemplate")
-  scroll:SetPoint("TOPLEFT", 4, -112)
-  scroll:SetPoint("BOTTOMRIGHT", -24, 28)
-
-  local child = CreateFrame("Frame", nil, scroll)
-  child:SetWidth(DRAWER_W - 30)
-  child:SetHeight(1)
-  scroll:SetScrollChild(child)
+  -- Scrollable shopping list (guarded template for WoW: Forever 16001)
+  local scroll
+  local child
+  if hasTemplate("MinimalScrollBar") and ScrollUtil and ScrollUtil.InitScrollFrameWithScrollBar then
+    scroll = CreateFrame("ScrollFrame", "ForeverCraftAHDrawerScroll", drawer)
+    scroll:SetPoint("TOPLEFT", 4, -112)
+    scroll:SetPoint("BOTTOMRIGHT", -20, 28)
+    scroll:EnableMouseWheel(true)
+    child = CreateFrame("Frame", nil, scroll)
+    child:SetWidth(DRAWER_W - 26)
+    child:SetHeight(1)
+    scroll:SetScrollChild(child)
+    local sb = CreateFrame("EventFrame", "ForeverCraftAHDrawerScrollBar", drawer, "MinimalScrollBar")
+    sb:SetPoint("TOPRIGHT", drawer, "TOPRIGHT", -4, -114)
+    sb:SetPoint("BOTTOMRIGHT", drawer, "BOTTOMRIGHT", -4, 30)
+    pcall(ScrollUtil.InitScrollFrameWithScrollBar, scroll, sb)
+  else
+    local scrollTpl = hasTemplate("UIPanelScrollFrameTemplate") and "UIPanelScrollFrameTemplate" or nil
+    scroll = CreateFrame("ScrollFrame", "ForeverCraftAHDrawerScroll", drawer, scrollTpl)
+    scroll:SetPoint("TOPLEFT", 4, -112)
+    scroll:SetPoint("BOTTOMRIGHT", -24, 28)
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", function(self, delta)
+      if not self.GetVerticalScroll or not self.SetVerticalScroll then return end
+      local cur = self:GetVerticalScroll() or 0
+      local maxS = (self.GetVerticalScrollRange and self:GetVerticalScrollRange()) or 0
+      self:SetVerticalScroll(math.max(0, math.min(maxS, cur - delta * 27)))
+    end)
+    child = CreateFrame("Frame", nil, scroll)
+    child:SetWidth(DRAWER_W - 30)
+    child:SetHeight(1)
+    scroll:SetScrollChild(child)
+  end
   drawer.scrollChild = child
 
   -- Footer bar (mail count + clear)
@@ -714,6 +861,48 @@ local function getOrCreateDrawerRow(idx)
 
   drawerRows[idx] = row
   return row
+end
+
+local function renderDrawerRowList(list, target, FormatCopper, y, rIdx)
+  for i = 1, #list do
+    local e = list[i]
+    rIdx = rIdx + 1
+    local row = getOrCreateDrawerRow(rIdx)
+    row._eff = e
+    local isSel = (not e.isDone and target and e.itemId == target.itemId)
+
+    if isSel then
+      row._baseBg = C.bgActive
+      row._baseBd = C.borderAu
+    elseif e.isDone then
+      row._baseBg = C.bgInset
+      row._baseBd = C.bgInset
+    else
+      row._baseBg = (rIdx % 2 == 0) and C.bgPanelAlt or C.bgPanel
+      row._baseBd = row._baseBg
+    end
+    stylePanel(row, row._baseBg, row._baseBd)
+
+    if e.isDone then
+      stylePanel(row.chk, C.bgEmerald, C.borderEm)
+      row.chk.label:SetText("|cff34d399*|r")
+      local mailTag = e.inMail > 0 and " |cff7dd3fc(mail)|r" or ""
+      row.nameTxt:SetText(string.format("|cff7c8496%dx %s|r%s", e.needed, e.name, mailTag))
+      row.priceTxt:SetText("|cff34d399OK|r")
+    else
+      stylePanel(row.chk, C.bgInset, C.borderHi)
+      row.chk.label:SetText("")
+      local qtyCol = isSel and "|cfff2c95c" or "|cffeef1f8"
+      row.nameTxt:SetText(string.format("%s%dx|r |cffcfd5e2%s|r", qtyCol, e.remaining, e.name))
+      row.priceTxt:SetText(FormatCopper(e.remainingCost))
+    end
+
+    row:ClearAllPoints()
+    row:SetPoint("TOPLEFT", 0, -y)
+    row:Show()
+    y = y + 27
+  end
+  return y, rIdx
 end
 
 function AHDrawer.IsActive()
@@ -872,51 +1061,9 @@ function AHDrawer.Refresh(result)
   end
 
   -- Populate rows: remaining first, then completed
-  local y = 0
-  local rIdx = 0
-  local function renderList(list)
-    for i = 1, #list do
-      local e = list[i]
-      rIdx = rIdx + 1
-      local row = getOrCreateDrawerRow(rIdx)
-      row._eff = e
-      local isSel = (not e.isDone and target and e.itemId == target.itemId)
-
-      if isSel then
-        row._baseBg = C.bgActive
-        row._baseBd = C.borderAu
-      elseif e.isDone then
-        row._baseBg = C.bgInset
-        row._baseBd = C.bgInset
-      else
-        row._baseBg = (rIdx % 2 == 0) and { 0.072, 0.056, 0.043, 0.96 } or C.bgPanel
-        row._baseBd = row._baseBg
-      end
-      stylePanel(row, row._baseBg, row._baseBd)
-
-      if e.isDone then
-        stylePanel(row.chk, C.bgEmerald, C.borderEm)
-        row.chk.label:SetText("|cff34d399*|r")
-        local mailTag = e.inMail > 0 and " |cff7dd3fc(mail)|r" or ""
-        row.nameTxt:SetText(string.format("|cff7c8496%dx %s|r%s", e.needed, e.name, mailTag))
-        row.priceTxt:SetText("|cff34d399OK|r")
-      else
-        stylePanel(row.chk, C.bgInset, C.borderHi)
-        row.chk.label:SetText("")
-        local qtyCol = isSel and "|cfff2c95c" or "|cffeef1f8"
-        row.nameTxt:SetText(string.format("%s%dx|r |cffcfd5e2%s|r", qtyCol, e.remaining, e.name))
-        row.priceTxt:SetText(FormatCopper(e.remainingCost, { muted = false }))
-      end
-
-      row:ClearAllPoints()
-      row:SetPoint("TOPLEFT", 0, -y)
-      row:Show()
-      y = y + 27
-    end
-  end
-
-  renderList(remaining)
-  renderList(doneList)
+  local y, rIdx = 0, 0
+  y, rIdx = renderDrawerRowList(remaining, target, FormatCopper, y, rIdx)
+  y, rIdx = renderDrawerRowList(doneList, target, FormatCopper, y, rIdx)
   for i = rIdx + 1, #drawerRows do
     drawerRows[i]:Hide()
   end
@@ -951,11 +1098,64 @@ local function getMerchantItemDetails(mIdx)
   return nil, nil, nil, nil, false
 end
 
+local function isLinkEnchanted(link)
+  if type(link) ~= "string" then return false end
+  local enchId = tonumber(link:match("item:%d+:(%d*)"))
+  return enchId ~= nil and enchId > 0
+end
+
+local function verifyLiveContainerSlot(bag, slot, expectedItemId, requireUnbound)
+  if C_Container and C_Container.GetContainerItemInfo then
+    local ok, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
+    if not ok or type(info) ~= "table" or isSecret(info) then
+      return false
+    end
+    local id = plainNumber(info.itemID)
+    if not id or id ~= expectedItemId then
+      return false
+    end
+    if info.isLocked == true then
+      return false
+    end
+    if requireUnbound and (info.isBound == true or isLinkEnchanted(info.hyperlink)) then
+      return false
+    end
+    return true
+  elseif GetContainerItemInfo then
+    local ok, _, _, locked, _, _, _, link, _, _, id = pcall(GetContainerItemInfo, bag, slot)
+    if not ok then return false end
+    local itemId = plainNumber(id) or (type(link) == "string" and tonumber(link:match("item:(%d+)")))
+    if not itemId or itemId ~= expectedItemId or locked == true then
+      return false
+    end
+    if requireUnbound and isLinkEnchanted(link) then
+      return false
+    end
+    return true
+  end
+  return false
+end
+
 local function useContainerSlot(bag, slot)
+  if inCombat() then
+    return false
+  end
   if C_Container and C_Container.UseContainerItem then
     return pcall(C_Container.UseContainerItem, bag, slot)
   elseif UseContainerItem then
     return pcall(UseContainerItem, bag, slot)
+  end
+  return false
+end
+
+local function pickupContainerSlot(bag, slot)
+  if inCombat() then
+    return false
+  end
+  if C_Container and C_Container.PickupContainerItem then
+    return pcall(C_Container.PickupContainerItem, bag, slot)
+  elseif PickupContainerItem then
+    return pcall(PickupContainerItem, bag, slot)
   end
   return false
 end
@@ -973,9 +1173,10 @@ local function scanMerchantMatches(result)
   if not vendorList then
     return matches, 0
   end
+  local ownedMap = getOwnedMapForShopping()
   local neededById = {}
   for i = 1, #vendorList do
-    local eff = ns.GetEffectiveShoppingItem(vendorList[i])
+    local eff = ns.GetEffectiveShoppingItem(vendorList[i], ownedMap)
     if eff and not eff.isDone and eff.remaining > 0 then
       neededById[eff.itemId] = eff
     end
@@ -1026,14 +1227,18 @@ local function scanMerchantMatches(result)
 end
 
 local function executeMerchantBuy()
-  if merchantBuyLocked or not BuyMerchantItem or #merchantMatches == 0 then
+  if merchantBuyLocked or inCombat() or not AHDrawer.IsMerchantOpen() or not BuyMerchantItem or #merchantMatches == 0 then
     return
   end
-  if GetMoney and merchantTotalCopper > 0 and GetMoney() < merchantTotalCopper then
-    if ns.Print then
-      ns.Print("Not enough gold to buy vendor supplies (need " .. ns.Pricing.FormatCopperPlain(merchantTotalCopper) .. ").")
+  if GetMoney and merchantTotalCopper > 0 then
+    local okM, rawM = pcall(GetMoney)
+    local money = okM and plainNumber(rawM) or nil
+    if money and money < merchantTotalCopper then
+      if ns.Print then
+        ns.Print("Not enough gold to buy vendor supplies (need " .. ns.Pricing.FormatCopperPlain(merchantTotalCopper) .. ").")
+      end
+      return
     end
-    return
   end
 
   merchantBuyLocked = true
@@ -1046,12 +1251,18 @@ local function executeMerchantBuy()
     local packsLeft = m.packsNeeded or 1
     -- BuyMerchantItem(idx, count) takes number of vendor packs (each pack yields m.stackQty items)
     local maxPacksPerCall = math.max(1, math.floor((m.maxStack or 20) / math.max(1, m.stackQty or 1)))
+    local itemOk = false
     while packsLeft > 0 do
       local batchPacks = math.min(packsLeft, maxPacksPerCall)
-      pcall(BuyMerchantItem, m.merchantIndex, batchPacks)
+      local okBuy = pcall(BuyMerchantItem, m.merchantIndex, batchPacks)
+      if okBuy then
+        itemOk = true
+      end
       packsLeft = packsLeft - batchPacks
     end
-    boughtNames[#boughtNames + 1] = string.format("%dx %s", m.buyQty, m.name)
+    if itemOk then
+      boughtNames[#boughtNames + 1] = string.format("%dx %s", m.buyQty, m.name)
+    end
   end
 
   if ns.Print and #boughtNames > 0 then
@@ -1063,6 +1274,9 @@ local function executeMerchantBuy()
   if C_Timer and C_Timer.After then
     C_Timer.After(0.5, function()
       merchantBuyLocked = false
+      if isMerchantVisible and ns.lastResult then
+        AHDrawer.RefreshMerchantBar(ns.lastResult)
+      end
     end)
   else
     merchantBuyLocked = false
@@ -1070,7 +1284,7 @@ local function executeMerchantBuy()
 end
 
 --- Collect whitelist-only crafted items in bags eligible for 1-click vendor sell-back.
---- Never sells locked, soulbound, or enchanted items; caps at 12 stacks per click so
+--- Never sells locked, soulbound, enchanted, or downstream-consumed items; caps at 12 stacks per click so
 --- 100% of sold stacks remain recoverable in WoW's 12-slot Buyback tab.
 function AHDrawer.CollectMerchantSellItems(result)
   local slots = {}
@@ -1079,20 +1293,41 @@ function AHDrawer.CollectMerchantSellItems(result)
   end
   local sellMap = {}
   local activePhase = ns.GetActivePhase and ns.GetActivePhase(result) or nil
-  if activePhase and activePhase.sellableOutputs and next(activePhase.sellableOutputs) ~= nil then
-    for itemId, info in pairs(activePhase.sellableOutputs) do
-      sellMap[itemId] = info
+  if activePhase then
+    if activePhase.sellableOutputs then
+      for itemId, info in pairs(activePhase.sellableOutputs) do
+        sellMap[itemId] = info
+      end
     end
   elseif result.steps then
+    local consumedIds = {}
     for i = 1, #result.steps do
       local st = result.steps[i]
-      if st.canAutoVendor and st.resultItemId and (st.resultSellPrice or 0) > 0 then
-        sellMap[st.resultItemId] = {
-          itemId = st.resultItemId,
-          name = st.resultName or st.recipeName,
-          sellPrice = st.resultSellPrice,
-          maxQty = (st.crafts or 0) * math.max(1, st.outputQuantity or 1),
-        }
+      if (st.consumedUnits or 0) > 0 and st.resultItemId then
+        consumedIds[st.resultItemId] = true
+      end
+      if st.materials then
+        for j = 1, #st.materials do
+          local mid = st.materials[j].itemId
+          if mid then consumedIds[mid] = true end
+        end
+      end
+    end
+    for i = 1, #result.steps do
+      local st = result.steps[i]
+      if st.canAutoVendor and st.resultItemId and not consumedIds[st.resultItemId] and (st.resultSellPrice or 0) > 0 then
+        local qty = st.surplusUnits or ((st.crafts or 0) * math.max(1, st.outputQuantity or 1))
+        local prev = sellMap[st.resultItemId]
+        if prev then
+          prev.maxQty = (prev.maxQty or 0) + qty
+        else
+          sellMap[st.resultItemId] = {
+            itemId = st.resultItemId,
+            name = st.resultName or st.recipeName,
+            sellPrice = st.resultSellPrice,
+            maxQty = qty,
+          }
+        end
       end
     end
   end
@@ -1101,26 +1336,41 @@ function AHDrawer.CollectMerchantSellItems(result)
   end
 
   local bagHits = ns.PlayerSync.FindBagSlotsForItems(sellMap)
+  local remQuota = {}
+  for id, meta in pairs(sellMap) do
+    local mq = meta and plainNumber(meta.maxQty) or nil
+    if mq and mq > 0 then
+      remQuota[id] = mq
+    end
+  end
   local totalCopper = 0
   local extraStacks = 0
   for i = 1, #bagHits do
     local hit = bagHits[i]
-    -- Hard safety gates: never touch locked, soulbound, or enchanted gear!
+    -- Hard safety gates: never touch locked, soulbound, or enchanted gear, or exceed planned sell quota!
     if not hit.isLocked and not hit.isBound and not hit.hasEnchant then
-      if #slots < MAX_SELL_STACKS_PER_CLICK then
-        local meta = sellMap[hit.itemId]
-        local slotVal = (meta and (meta.sellPrice or meta.vendorEach) or 0) * (hit.count or 1)
-        totalCopper = totalCopper + slotVal
-        slots[#slots + 1] = {
-          bag = hit.bag,
-          slot = hit.slot,
-          itemId = hit.itemId,
-          name = meta and meta.name or ("Item " .. tostring(hit.itemId)),
-          count = hit.count or 1,
-          valueCopper = slotVal,
-        }
-      else
-        extraStacks = extraStacks + 1
+      local cnt = hit.count or 1
+      local quota = remQuota[hit.itemId]
+      local withinQuota = (quota == nil) or (quota >= cnt)
+      if withinQuota then
+        if quota ~= nil then
+          remQuota[hit.itemId] = quota - cnt
+        end
+        if #slots < MAX_SELL_STACKS_PER_CLICK then
+          local meta = sellMap[hit.itemId]
+          local slotVal = (meta and (meta.sellPrice or meta.vendorEach) or 0) * cnt
+          totalCopper = totalCopper + slotVal
+          slots[#slots + 1] = {
+            bag = hit.bag,
+            slot = hit.slot,
+            itemId = hit.itemId,
+            name = meta and meta.name or ("Item " .. tostring(hit.itemId)),
+            count = cnt,
+            valueCopper = slotVal,
+          }
+        else
+          extraStacks = extraStacks + 1
+        end
       end
     end
   end
@@ -1128,19 +1378,23 @@ function AHDrawer.CollectMerchantSellItems(result)
 end
 
 local function executeMerchantSell()
-  if merchantSellLocked or #merchantSellSlots == 0 then
+  if merchantSellLocked or inCombat() or not AHDrawer.IsMerchantOpen() or #merchantSellSlots == 0 then
+    return
+  end
+  if MerchantFrame and MerchantFrame.IsShown and not MerchantFrame:IsShown() then
     return
   end
   merchantSellLocked = true
   local batch = merchantSellSlots
-  local totalVal = merchantSellTotalCopper
+  local totalVal = 0
   merchantSellSlots = {}
   merchantSellTotalCopper = 0
   local soldStacks = 0
   for i = 1, #batch do
     local s = batch[i]
-    if useContainerSlot(s.bag, s.slot) then
+    if verifyLiveContainerSlot(s.bag, s.slot, s.itemId, true) and useContainerSlot(s.bag, s.slot) then
       soldStacks = soldStacks + 1
+      totalVal = totalVal + (s.valueCopper or 0)
     end
   end
   if ns.Print and soldStacks > 0 then
@@ -1249,20 +1503,28 @@ local function ensureMerchantBar()
 end
 
 function AHDrawer.RefreshMerchantBar(result)
-  merchantBuyLocked = false
   if not isMerchantVisible or merchantDismissed then
     if merchantBar then
       merchantBar:Hide()
     end
     return
   end
-  local matches, totalCopper = scanMerchantMatches(result)
-  merchantMatches = matches
-  merchantTotalCopper = totalCopper
-  local sellSlots, sellCopper, extraStacks = AHDrawer.CollectMerchantSellItems(result)
-  merchantSellSlots = sellSlots
-  merchantSellTotalCopper = sellCopper
-  merchantSellExtraStacks = extraStacks
+  if not merchantBuyLocked then
+    local matches, totalCopper = scanMerchantMatches(result)
+    merchantMatches = matches
+    merchantTotalCopper = totalCopper
+  end
+  if not merchantSellLocked then
+    local sellSlots, sellCopper, extraStacks = AHDrawer.CollectMerchantSellItems(result)
+    merchantSellSlots = sellSlots
+    merchantSellTotalCopper = sellCopper
+    merchantSellExtraStacks = extraStacks
+  end
+  local matches = merchantMatches
+  local totalCopper = merchantTotalCopper
+  local sellSlots = merchantSellSlots
+  local sellCopper = merchantSellTotalCopper
+  local extraStacks = merchantSellExtraStacks
 
   if #matches == 0 and #sellSlots == 0 then
     if merchantBar then
@@ -1277,7 +1539,12 @@ function AHDrawer.RefreshMerchantBar(result)
   bar:ClearAllPoints()
   if MerchantFrame then
     bar:SetPoint("BOTTOMLEFT", MerchantFrame, "TOPLEFT", 0, 4)
-    local mw = MerchantFrame.GetWidth and MerchantFrame:GetWidth() or 336
+    local mw = 336
+    if MerchantFrame.GetWidth then
+      local okW, rawW = pcall(MerchantFrame.GetWidth, MerchantFrame)
+      local w = okW and plainNumber(rawW) or nil
+      if w and w > 0 then mw = w end
+    end
     bar:SetWidth(math.max(336, math.min(440, mw)))
   else
     bar:SetPoint("CENTER", UIParent, "CENTER", 0, 200)
@@ -1365,7 +1632,11 @@ function AHDrawer.CollectBankWithdrawSlots(result)
   local bankHits = ns.PlayerSync.FindBankSlotsForItems(neededInBags)
   local remainingNeed = {}
   for id, qty in pairs(neededInBags) do remainingNeed[id] = qty end
-  local freeSlots = ns.PlayerSync.GetFreeBagSlots and ns.PlayerSync.GetFreeBagSlots() or 24
+  local freeSlots = ns.PlayerSync.GetFreeBagSlots and ns.PlayerSync.GetFreeBagSlots()
+  if freeSlots == nil then freeSlots = 24 end
+  if freeSlots <= 0 then
+    return out
+  end
 
   for i = 1, #bankHits do
     local hit = bankHits[i]
@@ -1384,19 +1655,34 @@ function AHDrawer.CollectBankWithdrawSlots(result)
 end
 
 local function executeBankWithdraw()
-  if #bankWithdrawSlots == 0 then
+  if bankWithdrawLocked or inCombat() or not isBankVisible or #bankWithdrawSlots == 0 then
     return
   end
+  if BankFrame and BankFrame.IsShown and not BankFrame:IsShown() then
+    return
+  end
+  bankWithdrawLocked = true
   local batch = bankWithdrawSlots
   bankWithdrawSlots = {}
   local moved = 0
   for i = 1, #batch do
-    if useContainerSlot(batch[i].bag, batch[i].slot) then
+    local s = batch[i]
+    if verifyLiveContainerSlot(s.bag, s.slot, s.itemId, false) and useContainerSlot(s.bag, s.slot) then
       moved = moved + 1
     end
   end
   if ns.Print and moved > 0 then
     ns.Print(string.format("Withdrew %d reagent stack%s from Bank.", moved, moved == 1 and "" or "s"))
+  end
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.45, function()
+      bankWithdrawLocked = false
+      if isBankVisible and ns.lastResult then
+        AHDrawer.RefreshBankBar(ns.lastResult)
+      end
+    end)
+  else
+    bankWithdrawLocked = false
   end
 end
 
@@ -1468,65 +1754,115 @@ function AHDrawer.CollectMailAttachments(result)
     return altPlan, deSlots
   end
 
-  -- 1. Check if another character on this realm+faction needs mats currently in OUR bags
+  local combinedTargets = {}
+  local altCandidates = {}
+
+  -- 1. Gather all items needed by alts on this realm+faction
   local rfKey = ns.PlayerSync.GetRealmFactionKey and ns.PlayerSync.GetRealmFactionKey() or "default"
   local me = ns.PlayerSync.GetCurrentCharacterName and ns.PlayerSync.GetCurrentCharacterName() or "Player"
   local routes = ForeverCraftDB and ForeverCraftDB.altActiveRoutes and ForeverCraftDB.altActiveRoutes[rfKey]
   if type(routes) == "table" then
-    local bestAlt, bestSlots = nil, nil
     for charName, rec in pairs(routes) do
       if charName ~= me and type(rec) == "table" and type(rec.needed) == "table" and next(rec.needed) ~= nil then
-        local hits = ns.PlayerSync.FindBagSlotsForItems(rec.needed)
-        local valid = {}
         local remNeed = {}
-        for id, info in pairs(rec.needed) do remNeed[id] = info.qty or 0 end
-        for i = 1, #hits do
-          local h = hits[i]
-          if not h.isLocked and not h.isBound and remNeed[h.itemId] and remNeed[h.itemId] > 0 and #valid < MAX_MAIL_ATTACHMENTS then
-            valid[#valid + 1] = h
-            remNeed[h.itemId] = remNeed[h.itemId] - h.count
+        local hasAny = false
+        for id, info in pairs(rec.needed) do
+          local qty = type(info) == "table" and (plainNumber(info.qty) or 0) or 0
+          if qty > 0 then
+            remNeed[id] = qty
+            combinedTargets[id] = true
+            hasAny = true
           end
         end
-        if #valid > 0 and (not bestSlots or #valid > #bestSlots) then
-          bestAlt = charName
-          bestSlots = valid
+        if hasAny then
+          altCandidates[#altCandidates + 1] = { name = charName, remNeed = remNeed, slots = {} }
         end
       end
-    end
-    if bestAlt and bestSlots then
-      altPlan = { recipient = bestAlt, slots = bestSlots }
     end
   end
 
-  -- 2. Check if THIS character has crafted DE-disposition items in bags ready to mail to an Enchanter
+  -- 2. Gather crafted DE-disposition items for THIS character
+  local deMap = {}
   if result and result.steps then
-    local deMap = {}
     for i = 1, #result.steps do
       local st = result.steps[i]
-      if st.resultItemId and (st.resaleSource == "de" or st.disposition == "de") then
+      if st.resultItemId and (st.resaleSource == "de" or st.dispositionOverride == "de" or st.disposition == "de") then
         deMap[st.resultItemId] = true
+        combinedTargets[st.resultItemId] = true
       end
     end
-    if next(deMap) ~= nil then
-      local hits = ns.PlayerSync.FindBagSlotsForItems(deMap)
-      for i = 1, #hits do
-        local h = hits[i]
-        if not h.isLocked and not h.isBound and not h.hasEnchant and #deSlots < MAX_MAIL_ATTACHMENTS then
-          deSlots[#deSlots + 1] = h
+  end
+
+  if next(combinedTargets) == nil then
+    return altPlan, deSlots
+  end
+
+  -- Single bag scan shared across all alts + DE greens
+  local allHits = ns.PlayerSync.FindBagSlotsForItems(combinedTargets)
+  for i = 1, #allHits do
+    local h = allHits[i]
+    if not h.isLocked and not h.isBound then
+      for aIdx = 1, #altCandidates do
+        local cand = altCandidates[aIdx]
+        local need = cand.remNeed[h.itemId]
+        if need and need > 0 and #cand.slots < MAX_MAIL_ATTACHMENTS then
+          cand.slots[#cand.slots + 1] = h
+          cand.remNeed[h.itemId] = need - (h.count or 1)
         end
       end
+      if deMap[h.itemId] and not h.hasEnchant and #deSlots < MAX_MAIL_ATTACHMENTS then
+        deSlots[#deSlots + 1] = h
+      end
     end
+  end
+
+  local bestAlt, bestSlots = nil, nil
+  for aIdx = 1, #altCandidates do
+    local cand = altCandidates[aIdx]
+    if #cand.slots > 0 and (not bestSlots or #cand.slots > #bestSlots) then
+      bestAlt = cand.name
+      bestSlots = cand.slots
+    end
+  end
+  if bestAlt and bestSlots then
+    altPlan = { recipient = bestAlt, slots = bestSlots }
   end
 
   return altPlan, deSlots
 end
 
+local function countFreeSendMailSlots()
+  if not GetSendMailItem then
+    return MAX_MAIL_ATTACHMENTS
+  end
+  local free = 0
+  for idx = 1, MAX_MAIL_ATTACHMENTS do
+    local ok, name = pcall(GetSendMailItem, idx)
+    if ok and not name then
+      free = free + 1
+    end
+  end
+  return free
+end
+
 local function attachSlotsToSendMail(recipient, subject, slots)
-  if not slots or #slots == 0 then
+  if mailAttachLocked or inCombat() or not isMailVisible or not slots or #slots == 0 then
+    return
+  end
+  if MailFrame and MailFrame.IsShown and not MailFrame:IsShown() then
     return
   end
   if MailFrameTab_OnClick and MailFrameTab2 then
     pcall(MailFrameTab_OnClick, MailFrameTab2, 2)
+  elseif MailFrameTab2 and MailFrameTab2.Click then
+    pcall(MailFrameTab2.Click, MailFrameTab2)
+  end
+  -- Hard safety gate: never touch bag items if Send Mail tab isn't open (prevents equipping/consuming items!)
+  if SendMailFrame and SendMailFrame.IsShown and not SendMailFrame:IsShown() then
+    if ns.Print then
+      ns.Print("Open the Send Mail tab first before attaching items.")
+    end
+    return
   end
   if recipient and SendMailNameEditBox and SendMailNameEditBox.SetText then
     pcall(SendMailNameEditBox.SetText, SendMailNameEditBox, recipient)
@@ -1537,14 +1873,46 @@ local function attachSlotsToSendMail(recipient, subject, slots)
       pcall(SendMailSubjectEditBox.SetText, SendMailSubjectEditBox, subject)
     end
   end
+  local freeSlots = countFreeSendMailSlots()
+  if freeSlots <= 0 then
+    if ns.Print then
+      ns.Print("Send Mail attachment slots are already full (12/12).")
+    end
+    return
+  end
+  mailAttachLocked = true
+  local useSafePickup = ((C_Container and C_Container.PickupContainerItem) or PickupContainerItem) and ClickSendMailItemButton
   local attached = 0
-  for i = 1, math.min(MAX_MAIL_ATTACHMENTS, #slots) do
-    if useContainerSlot(slots[i].bag, slots[i].slot) then
-      attached = attached + 1
+  local limit = math.min(freeSlots, #slots)
+  for i = 1, limit do
+    local s = slots[i]
+    if verifyLiveContainerSlot(s.bag, s.slot, s.itemId, true) then
+      if useSafePickup then
+        if pickupContainerSlot(s.bag, s.slot) then
+          local okClick = pcall(ClickSendMailItemButton)
+          if okClick then
+            attached = attached + 1
+          elseif ClearCursor then
+            pcall(ClearCursor)
+          end
+        end
+      elseif useContainerSlot(s.bag, s.slot) then
+        attached = attached + 1
+      end
     end
   end
   if ns.Print and attached > 0 then
     ns.Print(string.format("Attached %d stack%s to mail%s.", attached, attached == 1 and "" or "s", recipient and (" for " .. recipient) or ""))
+  end
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.45, function()
+      mailAttachLocked = false
+      if isMailVisible and ns.lastResult then
+        AHDrawer.RefreshMailBar(ns.lastResult)
+      end
+    end)
+  else
+    mailAttachLocked = false
   end
 end
 
@@ -1628,7 +1996,7 @@ function AHDrawer.RefreshMailBar(result)
   end
 
   if altPlan then
-    bar.altBtn.label:SetText(string.format("For %s (%d)", altPlan.recipient:sub(1, 9), #altPlan.slots))
+    bar.altBtn.label:SetText(string.format("For %s (%d)", utf8Truncate(altPlan.recipient, 9), #altPlan.slots))
     bar.altBtn:ClearAllPoints()
     bar.altBtn:SetPoint("RIGHT", leftAnchor, "LEFT", -4, 0)
     bar.altBtn:Show()
@@ -1693,6 +2061,7 @@ function AHDrawer.Init()
   ns.SafeRegisterEvent(eventFrame, "AUCTION_HOUSE_SHOW")
   ns.SafeRegisterEvent(eventFrame, "AUCTION_HOUSE_CLOSED")
   ns.SafeRegisterEvent(eventFrame, "AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+  ns.SafeRegisterEvent(eventFrame, "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
   ns.SafeRegisterEvent(eventFrame, "COMMODITY_SEARCH_RESULTS_UPDATED")
   ns.SafeRegisterEvent(eventFrame, "ITEM_SEARCH_RESULTS_UPDATED")
   ns.SafeRegisterEvent(eventFrame, "COMMODITY_PRICE_UPDATED")
@@ -1736,6 +2105,7 @@ function AHDrawer.Init()
     elseif event == "AUCTION_HOUSE_CLOSED" then
       isAHVisible = false
       pendingAutoSearchItemId = nil
+      nonCommodityItems = {}
       resetQuote("", true)
       if drawer then drawer:Hide() end
       if toggleTab then toggleTab:Hide() end
@@ -1746,6 +2116,23 @@ function AHDrawer.Init()
         requestCommoditySearch(id)
         AHDrawer.Refresh(ns.lastResult)
       end
+    elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
+      if not isAHVisible or drawerCollapsed then
+        return
+      end
+      if ns.PriceSource and ns.PriceSource.IsScanning and ns.PriceSource.IsScanning() then
+        return
+      end
+      if buyState.status == "searching" then
+        buyState.status = "idle"
+        buyState.stateStartedAt = 0
+        pendingAutoSearchItemId = buyState.selectedItemId
+        buyState.statusMsg = "AH busy — retrying search..."
+        AHDrawer.Refresh(ns.lastResult)
+      elseif buyState.status == "quoting" or buyState.status == "confirming" then
+        resetQuote("AH busy — click again.")
+        AHDrawer.Refresh(ns.lastResult)
+      end
     elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
       if not isAHVisible or drawerCollapsed then
         return
@@ -1753,7 +2140,7 @@ function AHDrawer.Init()
       if ns.PriceSource and ns.PriceSource.IsScanning and ns.PriceSource.IsScanning() then
         return
       end
-      local itemId = (type(arg1) == "table" and arg1.itemID) or nil
+      local itemId = (type(arg1) == "table" and not isSecret(arg1) and plainNumber(arg1.itemID)) or nil
       local rem = getRemainingAHItems(ns.lastResult)
       local target = findSelectedItem(rem)
       if itemId and target and itemId == target.itemId then
@@ -1770,7 +2157,11 @@ function AHDrawer.Init()
       end
       local rem = getRemainingAHItems(ns.lastResult)
       local target = findSelectedItem(rem)
-      if target and (not arg1 or arg1 == target.itemId) then
+      local evId = plainNumber(arg1)
+      if target and (not evId or evId == target.itemId) then
+        if buyState.status == "quoting" or buyState.status == "ready" or buyState.status == "confirming" then
+          return
+        end
         local avail, avgUnit, estTotal = summarizeCommodityResults(target.itemId, target.remaining)
         buyState.searchedItemId = target.itemId
         buyState.liveAvailable = avail
@@ -1790,9 +2181,11 @@ function AHDrawer.Init()
         AHDrawer.Refresh(ns.lastResult)
       end
     elseif event == "COMMODITY_PRICE_UPDATED" then
-      if (buyState.status == "quoting" or buyState.status == "ready") and buyState.pendingItemId then
-        buyState.quotedUnitPrice = tonumber(arg1) or 0
-        buyState.quotedTotalPrice = tonumber(arg2) or (buyState.quotedUnitPrice * buyState.pendingQty)
+      if buyState.status == "quoting" and buyState.pendingItemId then
+        local unitP = plainNumber(arg1) or 0
+        local totP = plainNumber(arg2) or (unitP * buyState.pendingQty)
+        buyState.quotedUnitPrice = unitP
+        buyState.quotedTotalPrice = totP
         buyState.status = "ready"
         buyState.stateStartedAt = GetTime and GetTime() or 0
         buyState.statusMsg = string.format(
@@ -1803,11 +2196,7 @@ function AHDrawer.Init()
       end
     elseif event == "COMMODITY_PRICE_UNAVAILABLE" then
       if (buyState.status == "quoting" or buyState.status == "ready") and buyState.pendingName then
-        local n, id = buyState.pendingName, buyState.pendingItemId
-        resetQuote("Not enough listed — opened in AH.", true)
-        if ns.PriceSource then
-          ns.PriceSource.SearchItemInAH(n, id)
-        end
+        resetQuote("Not enough listed — click Search or Re-Route.", true)
         AHDrawer.Refresh(ns.lastResult)
       end
     elseif event == "COMMODITY_PURCHASE_SUCCEEDED" then
@@ -1832,6 +2221,7 @@ function AHDrawer.Init()
         if not nextTarget then
           nextTarget = rem[1]
         end
+        local prevSel = buyState.selectedItemId
         buyState.selectedItemId = nextTarget and nextTarget.itemId or nil
         if nextTarget and isCommodityCandidate(nextTarget) and supportsCommodityBuy() then
           pendingAutoSearchItemId = nextTarget.itemId
@@ -1845,7 +2235,9 @@ function AHDrawer.Init()
             end)
           end
         end
-        AHDrawer.Refresh(ns.lastResult)
+        if buyState.selectedItemId ~= prevSel then
+          AHDrawer.Refresh(ns.lastResult)
+        end
       end
     elseif event == "COMMODITY_PURCHASE_FAILED" then
       if buyState.status == "confirming" or buyState.status == "ready" then
@@ -1859,8 +2251,11 @@ function AHDrawer.Init()
       merchantSellLocked = false
       if not ns.lastResult and ns.RecomputeAndRender then
         ns.RecomputeAndRender()
+      elseif ns.RefreshAllViews then
+        ns.RefreshAllViews()
+      else
+        AHDrawer.RefreshMerchantBar(ns.lastResult)
       end
-      AHDrawer.RefreshMerchantBar(ns.lastResult)
     elseif event == "MERCHANT_CLOSED" then
       isMerchantVisible = false
       merchantDismissed = false
@@ -1874,18 +2269,42 @@ function AHDrawer.Init()
       if merchantBar then
         merchantBar:Hide()
       end
-    elseif event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" then
-      isBankVisible = true
-      if event == "BANKFRAME_OPENED" then
-        bankDismissed = false
+      if ns.RefreshAllViews then
+        ns.RefreshAllViews()
       end
+    elseif event == "BANKFRAME_OPENED" then
+      isBankVisible = true
+      bankDismissed = false
+      bankWithdrawLocked = false
+      bankRefreshPending = false
       if not ns.lastResult and ns.RecomputeAndRender then
         ns.RecomputeAndRender()
+      else
+        AHDrawer.RefreshBankBar(ns.lastResult)
       end
-      AHDrawer.RefreshBankBar(ns.lastResult)
+    elseif event == "PLAYERBANKSLOTS_CHANGED" then
+      if not isBankVisible then
+        return
+      end
+      if not bankRefreshPending then
+        bankRefreshPending = true
+        if C_Timer and C_Timer.After then
+          C_Timer.After(0.15, function()
+            bankRefreshPending = false
+            if isBankVisible and ns.lastResult then
+              AHDrawer.RefreshBankBar(ns.lastResult)
+            end
+          end)
+        else
+          bankRefreshPending = false
+          AHDrawer.RefreshBankBar(ns.lastResult)
+        end
+      end
     elseif event == "BANKFRAME_CLOSED" then
       isBankVisible = false
       bankDismissed = false
+      bankWithdrawLocked = false
+      bankRefreshPending = false
       bankWithdrawSlots = {}
       if bankBar then
         bankBar:Hide()
@@ -1893,13 +2312,16 @@ function AHDrawer.Init()
     elseif event == "MAIL_SHOW" then
       isMailVisible = true
       mailDismissed = false
+      mailAttachLocked = false
       if not ns.lastResult and ns.RecomputeAndRender then
         ns.RecomputeAndRender()
+      else
+        AHDrawer.RefreshMailBar(ns.lastResult)
       end
-      AHDrawer.RefreshMailBar(ns.lastResult)
     elseif event == "MAIL_CLOSED" then
       isMailVisible = false
       mailDismissed = false
+      mailAttachLocked = false
       mailAltPlan = nil
       mailDeSlots = {}
       if mailBar then

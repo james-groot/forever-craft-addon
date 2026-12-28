@@ -6,10 +6,15 @@ local _, ns = ...
 local PriceSource = {}
 ns.PriceSource = PriceSource
 
-local STAGE1_BATCH_SIZE = 75
+local STAGE1_BATCH_SIZE = 48
 local REPLICATE_ROWS_PER_FRAME = 3000
 local EXTERNAL_FALLBACK_VOL = 100
 local MAX_THROTTLE_RETRIES = 3
+local REPLICATE_COOLDOWN_SEC = 900
+local PROGRESS_THROTTLE_SEC = 0.15
+local EXT_CACHE_TTL_SEC = 5.0
+local ZERO_STOCK_TTL_SEC = 7 * 86400
+local REALM_SCAN_TTL_SEC = 30 * 86400
 
 -- Recipe / Item / Result tuple indices (matches Solver.lua & Data Pack)
 local R_MIN = 3
@@ -76,16 +81,78 @@ local scanState = {
   throttledReady = true,
   stage1Browse = {},
   stage1Zero = {},
+  stage1BatchSet = nil,
+  stage1WaitingMore = false,
   listingsByItem = {},
+  listingBucketsByItem = {},
   replicateIdx = 0,
   replicateTotal = 0,
   scannedCount = 0,
   lastProgressText = "",
+  lastProgressNotifyAt = 0,
+  lastCancelled = false,
   scopeMeta = nil,
 }
 
 local ahOpen = false
 local scanFrame = nil
+
+local function isSecret(v)
+  if ns.IsSecret then
+    return ns.IsSecret(v)
+  end
+  if issecretvalue then
+    local ok, s = pcall(issecretvalue, v)
+    if ok and s then return true end
+  end
+  if type(v) == "table" and issecrettable then
+    local ok, s = pcall(issecrettable, v)
+    if ok and s then return true end
+  end
+  return false
+end
+
+local function plainNumber(v)
+  if ns.PlainNumber then
+    local n = ns.PlainNumber(v)
+    if type(n) == "number" and n == n and n < math.huge and n > -math.huge then
+      return n
+    end
+    return nil
+  end
+  if isSecret(v) then return nil end
+  if type(v) == "number" and v == v and v < math.huge and v > -math.huge then
+    return v
+  end
+  return nil
+end
+
+local function plainString(v)
+  if ns.PlainString then
+    return ns.PlainString(v)
+  end
+  if isSecret(v) then return nil end
+  if type(v) == "string" then
+    return v
+  end
+  return nil
+end
+
+local extPriceCache = {
+  at = 0,
+  realmKey = nil,
+  sig1 = nil,
+  sig2 = nil,
+  sig3 = nil,
+  sig4 = nil,
+  sig5 = nil,
+  entries = {},
+}
+
+local function invalidateExtCache()
+  extPriceCache.at = 0
+  extPriceCache.entries = {}
+end
 
 local function safeRegisterEvent(frame, eventName)
   if ns.SafeRegisterEvent then
@@ -116,9 +183,17 @@ local function isThrottleReady()
 end
 
 local function getRealmKey()
-  local realm = (GetRealmName and GetRealmName()) or "Unknown"
-  local faction = (UnitFactionGroup and UnitFactionGroup("player")) or "Alliance"
-  return realm .. "-" .. faction
+  local realm = nil
+  if GetRealmName then
+    local ok, r = pcall(GetRealmName)
+    if ok then realm = plainString(r) end
+  end
+  local faction = nil
+  if UnitFactionGroup then
+    local ok, f = pcall(UnitFactionGroup, "player")
+    if ok then faction = plainString(f) end
+  end
+  return (realm and realm ~= "" and realm or "Unknown") .. "-" .. (faction and faction ~= "" and faction or "Alliance")
 end
 PriceSource.GetRealmKey = getRealmKey
 
@@ -148,17 +223,21 @@ end
 
 --- Safe lookup for Auctionator v1 API (returns price, timestamp or nil)
 local function queryAuctionator(itemId, now)
-  if not Auctionator or not Auctionator.API or not Auctionator.API.v1 then
+  if not Auctionator or not Auctionator.API or not Auctionator.API.v1
+    or type(Auctionator.API.v1.GetAuctionPriceByItemID) ~= "function"
+  then
     return nil, nil
   end
-  local ok, price = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, "ForeverCraft", itemId)
-  if not ok or type(price) ~= "number" or price <= 0 then
+  local ok, rawPrice = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, "ForeverCraft", itemId)
+  local price = ok and plainNumber(rawPrice) or nil
+  if not price or price <= 0 then
     return nil, nil
   end
   local ts = nil
   if type(Auctionator.API.v1.GetAuctionAgeByItemID) == "function" then
-    local okAge, ageDays = pcall(Auctionator.API.v1.GetAuctionAgeByItemID, "ForeverCraft", itemId)
-    if okAge and type(ageDays) == "number" and ageDays >= 0 then
+    local okAge, rawAge = pcall(Auctionator.API.v1.GetAuctionAgeByItemID, "ForeverCraft", itemId)
+    local ageDays = okAge and plainNumber(rawAge) or nil
+    if ageDays and ageDays >= 0 then
       ts = now - ageDays * 86400
     end
   end
@@ -167,16 +246,18 @@ end
 
 --- Safe lookup for TradeSkillMaster (TSM) API (returns price, timestamp or nil)
 local function queryTSM(itemId)
-  if not TSM_API or not TSM_API.GetCustomPriceValue then
+  if not TSM_API or type(TSM_API.GetCustomPriceValue) ~= "function" then
     return nil, nil
   end
   local itemStr = "i:" .. tostring(itemId)
-  local ok, price = pcall(TSM_API.GetCustomPriceValue, "dbminbuyout", itemStr)
-  if ok and type(price) == "number" and price > 0 then
+  local ok, rawPrice = pcall(TSM_API.GetCustomPriceValue, "dbminbuyout", itemStr)
+  local price = ok and plainNumber(rawPrice) or nil
+  if price and price > 0 then
     return price, nil
   end
-  ok, price = pcall(TSM_API.GetCustomPriceValue, "dbmarket", itemStr)
-  if ok and type(price) == "number" and price > 0 then
+  ok, rawPrice = pcall(TSM_API.GetCustomPriceValue, "dbmarket", itemStr)
+  price = ok and plainNumber(rawPrice) or nil
+  if price and price > 0 then
     return price, nil
   end
   return nil, nil
@@ -188,20 +269,33 @@ local function getAuxFactionKey()
   if auxFactionKeyCache then
     return auxFactionKeyCache
   end
-  local realm = (GetRealmName and GetRealmName()) or ""
-  local faction = (UnitFactionGroup and UnitFactionGroup("player")) or ""
-  auxFactionKeyCache = realm .. "|" .. faction
-  return auxFactionKeyCache
+  local realm = nil
+  if GetRealmName then
+    local ok, r = pcall(GetRealmName)
+    if ok then realm = plainString(r) end
+  end
+  local faction = nil
+  if UnitFactionGroup then
+    local ok, f = pcall(UnitFactionGroup, "player")
+    if ok then faction = plainString(f) end
+  end
+  if realm and realm ~= "" and (faction == "Alliance" or faction == "Horde") then
+    auxFactionKeyCache = realm .. "|" .. faction
+    return auxFactionKeyCache
+  end
+  return (realm or "") .. "|" .. (faction or "")
 end
 
 local function parseAuxHistoryValue(raw)
-  if type(raw) == "number" and raw > 0 then
-    return raw, nil
+  local num = plainNumber(raw)
+  if num and num > 0 then
+    return num, nil
   end
-  if type(raw) == "string" then
+  local str = plainString(raw)
+  if str then
     -- aux stores "market_value#next_push#daily_min"
-    local first = raw:match("^(%d+)")
-    local n = first and tonumber(first)
+    local first = str:match("^(%d+)")
+    local n = first and plainNumber(tonumber(first)) or nil
     if n and n > 0 then
       return n, nil
     end
@@ -215,14 +309,16 @@ local function queryAux(itemId, now)
   if type(auxForever) == "table" then
     local price = nil
     if type(auxForever.GetLatestPrice) == "function" then
-      local ok, v = pcall(auxForever.GetLatestPrice, itemId)
-      if ok and type(v) == "number" and v > 0 then
+      local ok, raw = pcall(auxForever.GetLatestPrice, itemId)
+      local v = ok and plainNumber(raw) or nil
+      if v and v > 0 then
         price = v
       end
     end
     if not price and type(auxForever.GetUsualPrice) == "function" then
-      local ok, v = pcall(auxForever.GetUsualPrice, itemId)
-      if ok and type(v) == "number" and v > 0 then
+      local ok, raw = pcall(auxForever.GetUsualPrice, itemId)
+      local v = ok and plainNumber(raw) or nil
+      if v and v > 0 then
         price = v
       end
     end
@@ -230,12 +326,14 @@ local function queryAux(itemId, now)
       local ts = nil
       if type(auxForever.GetPriceTimestamp) == "function" then
         local okTs, rawTs = pcall(auxForever.GetPriceTimestamp, itemId)
-        if okTs and type(rawTs) == "number" and rawTs > 0 then
-          ts = rawTs
+        local nTs = okTs and plainNumber(rawTs) or nil
+        if nTs and nTs > 0 then
+          ts = nTs
         end
       elseif type(auxForever.GetLatestAge) == "function" then
-        local okAge, ageSec = pcall(auxForever.GetLatestAge, itemId)
-        if okAge and type(ageSec) == "number" and ageSec >= 0 then
+        local okAge, rawAge = pcall(auxForever.GetLatestAge, itemId)
+        local ageSec = okAge and plainNumber(rawAge) or nil
+        if ageSec and ageSec >= 0 then
           ts = now - ageSec
         end
       end
@@ -260,8 +358,9 @@ local function queryAux(itemId, now)
     if type(auxGlobal.history) == "table" then
       local fn = auxGlobal.history.value or auxGlobal.history.market_value
       if type(fn) == "function" then
-        local ok, v = pcall(fn, key)
-        if ok and type(v) == "number" and v > 0 then
+        local ok, raw = pcall(fn, key)
+        local v = ok and plainNumber(raw) or nil
+        if v and v > 0 then
           return v, nil
         end
       end
@@ -285,15 +384,19 @@ end
 
 function PriceSource.DetectExternalAddons()
   local found = {}
-  if Auctionator and Auctionator.API and Auctionator.API.v1 then
+  if Auctionator and Auctionator.API and Auctionator.API.v1
+    and type(Auctionator.API.v1.GetAuctionPriceByItemID) == "function"
+  then
     found[#found + 1] = "Auctionator"
   end
-  if type(_G.AuxForeverAPI) == "table" then
+  if type(_G.AuxForeverAPI) == "table"
+    and (type(_G.AuxForeverAPI.GetLatestPrice) == "function" or type(_G.AuxForeverAPI.GetUsualPrice) == "function")
+  then
     found[#found + 1] = "auxForever"
   elseif _G.aux or _G.aux_data then
     found[#found + 1] = "aux"
   end
-  if TSM_API and TSM_API.GetCustomPriceValue then
+  if TSM_API and type(TSM_API.GetCustomPriceValue) == "function" then
     found[#found + 1] = "TSM"
   end
   return found
@@ -326,6 +429,7 @@ function PriceSource.GetScanProgress()
   end
   return {
     scanning = scanState.active == true,
+    cancelled = scanState.lastCancelled == true,
     stage = scanState.stage or "idle",
     stageLabel = scanState.lastProgressText or "",
     done = done,
@@ -336,15 +440,26 @@ function PriceSource.GetScanProgress()
   }
 end
 
-local function notifyProgress()
+local function notifyProgress(force, cancelledFlag)
+  if cancelledFlag ~= nil then
+    scanState.lastCancelled = (cancelledFlag == true)
+  end
+  if not force then
+    local nowGt = GetTime and GetTime() or 0
+    if (nowGt - (scanState.lastProgressNotifyAt or 0)) < PROGRESS_THROTTLE_SEC then
+      return
+    end
+  end
+  scanState.lastProgressNotifyAt = GetTime and GetTime() or 0
   if ns.OnScanProgress then
     ns.OnScanProgress(PriceSource.GetScanProgress())
   end
 end
 
-local function notifyUpdate()
+local function notifyUpdate(opts)
+  invalidateExtCache()
   if ns.OnPricesUpdated then
-    ns.OnPricesUpdated()
+    ns.OnPricesUpdated(opts)
   end
 end
 
@@ -414,10 +529,39 @@ function PriceSource.BuildPriceLookup()
   local now = time and time() or 0
   local scanIsFresh = savedTs > 0 and (now - savedTs) < 86400
 
-  local hasAuctionator = Auctionator and Auctionator.API and Auctionator.API.v1 ~= nil
-  local hasAux = (type(_G.AuxForeverAPI) == "table" or _G.aux ~= nil or _G.aux_data ~= nil)
-  local hasTSM = TSM_API and TSM_API.GetCustomPriceValue ~= nil
+  local hasAuctionator = Auctionator and Auctionator.API and Auctionator.API.v1
+    and type(Auctionator.API.v1.GetAuctionPriceByItemID) == "function" or false
+  local hasAux = (type(_G.AuxForeverAPI) == "table"
+    and (type(_G.AuxForeverAPI.GetLatestPrice) == "function" or type(_G.AuxForeverAPI.GetUsualPrice) == "function"))
+    or _G.aux ~= nil or _G.aux_data ~= nil
+  local hasTSM = TSM_API and type(TSM_API.GetCustomPriceValue) == "function" or false
   local defaultPrices = (ns.DefaultPrices and ns.DefaultPrices.prices) or {}
+
+  -- 5s TTL external lookup cache (auto-invalidated when realm or addon API handles change)
+  local nowGt = GetTime and GetTime() or 0
+  local rKey = getRealmKey()
+  local sig1 = hasAuctionator and Auctionator.API.v1.GetAuctionPriceByItemID or nil
+  local sig2 = hasAuctionator and Auctionator.API.v1.GetAuctionAgeByItemID or nil
+  local sig3 = type(_G.AuxForeverAPI) == "table" and (_G.AuxForeverAPI.GetLatestPrice or _G.AuxForeverAPI.GetUsualPrice) or (_G.aux or _G.aux_data)
+  local sig4 = hasTSM and TSM_API.GetCustomPriceValue or nil
+  local sig5 = now
+  if extPriceCache.realmKey ~= rKey
+    or extPriceCache.sig1 ~= sig1 or extPriceCache.sig2 ~= sig2
+    or extPriceCache.sig3 ~= sig3 or extPriceCache.sig4 ~= sig4
+    or extPriceCache.sig5 ~= sig5
+    or (nowGt - (extPriceCache.at or 0)) >= EXT_CACHE_TTL_SEC
+    or extPriceCache.at == 0
+  then
+    extPriceCache.at = nowGt
+    extPriceCache.realmKey = rKey
+    extPriceCache.sig1 = sig1
+    extPriceCache.sig2 = sig2
+    extPriceCache.sig3 = sig3
+    extPriceCache.sig4 = sig4
+    extPriceCache.sig5 = sig5
+    extPriceCache.entries = {}
+  end
+  local extEntries = extPriceCache.entries
 
   local CurveFromScalar = ns.Pricing.CurveFromScalar
   local cache = {}
@@ -429,6 +573,26 @@ function PriceSource.BuildPriceLookup()
     or (hasTSM and "tsm")
     or (ns.DefaultPrices and ns.DefaultPrices.source or "blizzard")
 
+  local function getCachedExternal(itemId)
+    if not (hasAuctionator or hasAux or hasTSM) then
+      return nil, nil
+    end
+    local entry = extEntries[itemId]
+    if entry ~= nil then
+      if entry == false then
+        return nil, nil
+      end
+      return entry[1], entry[2]
+    end
+    local p, ts = queryBestExternal(itemId, now, hasAuctionator, hasAux, hasTSM)
+    if p then
+      extEntries[itemId] = { p, ts }
+    else
+      extEntries[itemId] = false
+    end
+    return p, ts
+  end
+
   local function lookup(itemId)
     local hit = cache[itemId]
     if hit ~= nil then
@@ -438,18 +602,24 @@ function PriceSource.BuildPriceLookup()
     local curve = nil
     local localCurve = savedPrices and savedPrices[itemId] or nil
     local localItemTs = (saved and saved.itemUpdatedAt and saved.itemUpdatedAt[itemId]) or savedTs
-    local confirmedZero = scanIsFresh and savedZero and savedZero[itemId] == true
+    local itemScanIsFresh = localItemTs > 0 and (now - localItemTs) < 86400
+    local confirmedZero = itemScanIsFresh and savedZero and savedZero[itemId] == true
 
-    local extPrice, extTs = queryBestExternal(itemId, now, hasAuctionator, hasAux, hasTSM)
+    if confirmedZero then
+      cache[itemId] = NIL_MARK
+      return nil
+    end
 
-    if localCurve and not confirmedZero then
+    local extPrice, extTs = getCachedExternal(itemId)
+
+    if localCurve then
       if extPrice and extTs and extTs > localItemTs then
         -- External addon has a strictly fresher timestamp than our local scan
         curve = CurveFromScalar(extPrice, EXTERNAL_FALLBACK_VOL)
-      elseif scanIsFresh then
+      elseif itemScanIsFresh then
         curve = localCurve
       elseif extPrice then
-        -- Local scan is stale (>= 24h) and external has no older timestamp
+        -- Local item scan is stale (>= 24h) and external has no older timestamp
         if not extTs or extTs >= localItemTs then
           curve = CurveFromScalar(extPrice, EXTERNAL_FALLBACK_VOL)
         else
@@ -458,9 +628,9 @@ function PriceSource.BuildPriceLookup()
       else
         curve = localCurve
       end
-    elseif not confirmedZero and extPrice then
+    elseif extPrice then
       curve = CurveFromScalar(extPrice, EXTERNAL_FALLBACK_VOL)
-    elseif not confirmedZero and defaultPrices[itemId] then
+    elseif defaultPrices[itemId] then
       curve = defaultPrices[itemId]
     end
 
@@ -546,7 +716,12 @@ local function normalizeScanOpts(opts)
   }
 end
 
-local function isRecipeAlreadyLearned(recipeId)
+local function isRecipeAlreadyLearned(recipeId, recipeName, profSlug)
+  if ns.PlayerSync and type(ns.PlayerSync.IsRecipeKnown) == "function" then
+    if ns.PlayerSync.IsRecipeKnown(recipeId, recipeName, profSlug) == true then
+      return true
+    end
+  end
   if C_TradeSkillUI and type(C_TradeSkillUI.GetRecipeInfo) == "function" then
     local ok, info = pcall(C_TradeSkillUI.GetRecipeInfo, recipeId)
     if ok and type(info) == "table" and info.learned == true then
@@ -577,7 +752,7 @@ function PriceSource.GetScanScopeSummary(opts)
         skippedFaction = skippedFaction + 1
       else
         local isTrainer = (r[R_SOURCE] == "trainer")
-        local allowedSource = (not cfg.trainerOnly) or isTrainer or isRecipeAlreadyLearned(r[1])
+        local allowedSource = (not cfg.trainerOnly) or isTrainer or isRecipeAlreadyLearned(r[1], r[2], cfg.profession)
         if allowedSource then
           local mats = r[R_MATS]
           if mats then
@@ -652,19 +827,60 @@ function PriceSource.GetScanScopeSummary(opts)
 end
 
 local function recordListing(itemId, unitPrice, quantity)
-  if not itemId or not unitPrice or unitPrice <= 0 or not quantity or quantity <= 0 then
+  local id = plainNumber(itemId)
+  local up = plainNumber(unitPrice)
+  local qty = plainNumber(quantity)
+  if not id or not up or up <= 0 or not qty or qty <= 0 then
     return false
   end
-  local list = scanState.listingsByItem[itemId]
-  if not list then
-    list = {}
-    scanState.listingsByItem[itemId] = list
+  local bucketPrice = math.floor(up + 0.5)
+  if bucketPrice <= 0 then
+    bucketPrice = 1
   end
-  list[#list + 1] = {
-    unitPrice = unitPrice,
-    quantity = quantity,
-  }
+  local buckets = scanState.listingBucketsByItem[id]
+  if not buckets then
+    buckets = {}
+    scanState.listingBucketsByItem[id] = buckets
+  end
+  buckets[bucketPrice] = (buckets[bucketPrice] or 0) + qty
   return true
+end
+
+local function pruneSavedScans(now)
+  if not ForeverCraftDB or type(ForeverCraftDB.scans) ~= "table" or not now or now <= 0 then
+    return
+  end
+  local currentKey = getRealmKey()
+  for k, rec in pairs(ForeverCraftDB.scans) do
+    if k ~= currentKey and type(rec) == "table" then
+      local ts = plainNumber(rec.updatedAt) or 0
+      if ts > 0 and (now - ts) > REALM_SCAN_TTL_SEC then
+        ForeverCraftDB.scans[k] = nil
+      end
+    end
+  end
+  local cur = ForeverCraftDB.scans[currentKey]
+  if type(cur) == "table" then
+    local itemTs = type(cur.itemUpdatedAt) == "table" and cur.itemUpdatedAt or nil
+    if type(cur.zeroStock) == "table" and itemTs then
+      for id in pairs(cur.zeroStock) do
+        local ts = plainNumber(itemTs[id]) or plainNumber(cur.updatedAt) or 0
+        if ts > 0 and (now - ts) > ZERO_STOCK_TTL_SEC then
+          cur.zeroStock[id] = nil
+          itemTs[id] = nil
+        end
+      end
+    end
+    if itemTs then
+      local prices = type(cur.prices) == "table" and cur.prices or {}
+      local zeros = type(cur.zeroStock) == "table" and cur.zeroStock or {}
+      for id in pairs(itemTs) do
+        if prices[id] == nil and zeros[id] == nil then
+          itemTs[id] = nil
+        end
+      end
+    end
+  end
 end
 
 local function ensureScanRecord()
@@ -721,6 +937,7 @@ local function commitStage1Results()
   if updated > 0 or next(scanState.stage1Zero) ~= nil then
     record.updatedAt = now
   end
+  pruneSavedScans(now)
   return updated
 end
 
@@ -731,9 +948,24 @@ local function commitScannedListings(stageTag)
   end
   local now = time and time() or 0
   local updated = 0
-  for itemId, listings in pairs(scanState.listingsByItem) do
-    local curve = ns.Pricing.BuildCurveFromListings(listings)
+  for itemId, buckets in pairs(scanState.listingBucketsByItem) do
+    local listings = {}
+    local n = 0
+    for price, qty in pairs(buckets) do
+      if price > 0 and qty > 0 then
+        n = n + 1
+        listings[n] = { unitPrice = price, quantity = qty }
+      end
+    end
+    local curve = n > 0 and ns.Pricing.BuildCurveFromListings(listings) or nil
     if curve then
+      -- Preserve real market depth from Stage 1 when Stage 2 early-exited at stopAtQty
+      if scanState.stage == "stage2" and scanState.stage1Browse[itemId] then
+        local s1Qty = plainNumber(scanState.stage1Browse[itemId].totalQuantity) or 0
+        if s1Qty > (curve[7] or 0) then
+          curve[7] = s1Qty
+        end
+      end
       record.prices[itemId] = curve
       record.zeroStock[itemId] = nil
       record.itemUpdatedAt[itemId] = now
@@ -747,7 +979,19 @@ local function commitScannedListings(stageTag)
   if updated > 0 then
     record.updatedAt = now
   end
+  pruneSavedScans(now)
   return updated
+end
+
+local function setScanFrameRunning(running)
+  if not scanFrame then
+    return
+  end
+  if running then
+    if scanFrame.Show then scanFrame:Show() end
+  else
+    if scanFrame.Hide then scanFrame:Hide() end
+  end
 end
 
 local function resetScanState()
@@ -763,15 +1007,24 @@ local function resetScanState()
   scanState.index = 0
   scanState.done = 0
   scanState.total = 0
+  scanState.scopeCount = 0
+  scanState.refinedCount = 0
+  scanState.scopeMeta = nil
   scanState.listingsByItem = {}
+  scanState.listingBucketsByItem = {}
   scanState.stage1Browse = {}
   scanState.stage1Zero = {}
+  scanState.stage1BatchSet = nil
+  scanState.stage1WaitingMore = false
   scanState.replicateIdx = 0
   scanState.replicateTotal = 0
   scanState.lastProgressText = ""
+  scanState.lastProgressNotifyAt = 0
+  setScanFrameRunning(false)
 end
 
 local function finishScan(cancelled, suppressCommit)
+  local wasCancelled = (cancelled == true)
   local updated = 0
   if not suppressCommit then
     if scanState.stage == "stage1" then
@@ -784,19 +1037,24 @@ local function finishScan(cancelled, suppressCommit)
   end
   local refinedCount = scanState.refinedCount or 0
   local scopeCount = scanState.scopeCount or 0
+  local wasSmart = (scanState.mode == "smart")
   resetScanState()
-  notifyProgress()
+  notifyProgress(true, wasCancelled)
 
   if ns.Print then
-    if cancelled then
+    if wasCancelled then
       ns.Print(string.format("AH scan paused (%d items saved).", updated))
-    elseif refinedCount > 0 then
+    elseif wasSmart and refinedCount > 0 then
       ns.Print(string.format("Smart AH scan complete! %d bracket items checked, %d bulk curves refined.", scopeCount, refinedCount))
     else
       ns.Print(string.format("AH scan complete! Updated live prices for %d crafting items.", updated))
     end
   end
-  notifyUpdate()
+  if not wasCancelled or updated > 0 then
+    notifyUpdate()
+  elseif ns.RefreshAllViews then
+    ns.RefreshAllViews()
+  end
 end
 
 -- Modern C_AuctionHouse frame-sliced replicate collector (3,000 rows/frame)
@@ -810,9 +1068,14 @@ local function processReplicateSlice()
   local stopAt = math.min(total, idx + REPLICATE_ROWS_PER_FRAME)
 
   while idx < stopAt do
-    local _, _, count, _, _, _, _, _, _, buyoutPrice, _, _, _, _, _, _, itemId = C_AuctionHouse.GetReplicateItemInfo(idx)
-    if itemId and Items[itemId] and buyoutPrice and buyoutPrice > 0 and count and count > 0 then
-      recordListing(itemId, buyoutPrice / count, count)
+    local okRep, _, _, rawCount, _, _, _, _, _, _, rawBuyout, _, _, _, _, _, _, rawItemId = pcall(C_AuctionHouse.GetReplicateItemInfo, idx)
+    if okRep then
+      local itemId = plainNumber(rawItemId)
+      local buyoutPrice = plainNumber(rawBuyout)
+      local count = plainNumber(rawCount)
+      if itemId and Items[itemId] and buyoutPrice and buyoutPrice > 0 and count and count > 0 then
+        recordListing(itemId, buyoutPrice / count, count)
+      end
     end
     idx = idx + 1
   end
@@ -821,7 +1084,7 @@ local function processReplicateSlice()
   scanState.done = idx
   scanState.total = math.max(1, total)
   scanState.lastProgressText = string.format("Parsing AH %d/%d...", idx, total)
-  notifyProgress()
+  notifyProgress(idx >= total)
 
   return idx >= total
 end
@@ -831,17 +1094,22 @@ local function collectCommodityResults(itemId, stopAtQty)
   if not itemId or not C_AuctionHouse or not C_AuctionHouse.GetNumCommoditySearchResults or not C_AuctionHouse.GetCommoditySearchResultInfo then
     return 0
   end
-  local num = C_AuctionHouse.GetNumCommoditySearchResults(itemId) or 0
+  local okNum, rawNum = pcall(C_AuctionHouse.GetNumCommoditySearchResults, itemId)
+  local num = (okNum and plainNumber(rawNum)) or 0
   local recorded = 0
   local cumQty = 0
   for i = 1, num do
-    local info = C_AuctionHouse.GetCommoditySearchResultInfo(itemId, i)
-    if info and info.unitPrice and info.unitPrice > 0 and info.quantity and info.quantity > 0 then
-      if recordListing(itemId, info.unitPrice, info.quantity) then
-        recorded = recorded + 1
-        cumQty = cumQty + info.quantity
-        if stopAtQty and stopAtQty > 0 and cumQty >= stopAtQty then
-          break
+    local okInfo, info = pcall(C_AuctionHouse.GetCommoditySearchResultInfo, itemId, i)
+    if okInfo and type(info) == "table" and not isSecret(info) then
+      local up = plainNumber(info.unitPrice)
+      local qty = plainNumber(info.quantity)
+      if up and up > 0 and qty and qty > 0 then
+        if recordListing(itemId, up, qty) then
+          recorded = recorded + 1
+          cumQty = cumQty + qty
+          if stopAtQty and stopAtQty > 0 and cumQty >= stopAtQty then
+            break
+          end
         end
       end
     end
@@ -854,16 +1122,20 @@ local function collectItemSearchResults(itemKey)
   if not itemKey or not itemKey.itemID or not C_AuctionHouse or not C_AuctionHouse.GetNumItemSearchResults or not C_AuctionHouse.GetItemSearchResultInfo then
     return 0
   end
-  local itemId = itemKey.itemID
-  local num = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
+  local itemId = plainNumber(itemKey.itemID)
+  if not itemId then return 0 end
+  local okNum, rawNum = pcall(C_AuctionHouse.GetNumItemSearchResults, itemKey)
+  local num = (okNum and plainNumber(rawNum)) or 0
   local recorded = 0
   for i = 1, num do
-    local info = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
-    local qty = (info and info.quantity) or 1
-    local buyout = info and info.buyoutAmount
-    if buyout and buyout > 0 and qty > 0 then
-      if recordListing(itemId, buyout / qty, qty) then
-        recorded = recorded + 1
+    local okInfo, info = pcall(C_AuctionHouse.GetItemSearchResultInfo, itemKey, i)
+    if okInfo and type(info) == "table" and not isSecret(info) then
+      local qty = plainNumber(info.quantity) or 1
+      local buyout = plainNumber(info.buyoutAmount)
+      if buyout and buyout > 0 and qty > 0 then
+        if recordListing(itemId, buyout / qty, qty) then
+          recorded = recorded + 1
+        end
       end
     end
   end
@@ -959,14 +1231,17 @@ local function stepSmartStage1()
     local s1Updated = commitStage1Results()
     scanState.done = scanState.total
     scanState.lastProgressText = string.format("Stage 1 saved (%d items)...", s1Updated)
-    notifyProgress()
-    notifyUpdate()
+    notifyProgress(true, false)
+    notifyUpdate({ silentLockNotice = true })
 
     -- Inspect winning route to selectively refine bulk/thin items in Stage 2
     local s2Queue = buildStage2Queue()
     if #s2Queue == 0 or not C_AuctionHouse or type(C_AuctionHouse.SendSearchQuery) ~= "function" then
       resetScanState()
-      notifyProgress()
+      notifyProgress(true, false)
+      if ns.RefreshAllViews then
+        ns.RefreshAllViews()
+      end
       if ns.Print then
         ns.Print(string.format("Smart AH scan complete! Updated %d bracket items (0 bulk curves needed).", s1Updated))
       end
@@ -980,25 +1255,31 @@ local function stepSmartStage1()
     scanState.total = #s2Queue
     scanState.batchRetries = 0
     scanState.listingsByItem = {}
+    scanState.listingBucketsByItem = {}
     scanState.waitingForResult = false
     scanState.lastProgressText = string.format("Refining curves 0/%d...", #s2Queue)
-    notifyProgress()
+    notifyProgress(true, false)
     PriceSource.StepTargetedScan()
     return
   end
 
   local batch = scanState.batches[nextIdx]
   local itemKeys = {}
+  local batchSet = {}
   for i = 1, #batch do
-    itemKeys[i] = makeItemKey(batch[i])
+    local id = batch[i]
+    itemKeys[i] = makeItemKey(id)
+    batchSet[id] = true
   end
 
   scanState.batchIndex = nextIdx
+  scanState.stage1BatchSet = batchSet
+  scanState.stage1WaitingMore = false
   scanState.waitingForResult = true
   scanState.waitStart = GetTime and GetTime() or 0
   scanState.lastQueryAt = scanState.waitStart
   scanState.lastProgressText = string.format("Scanning batch %d/%d (%d items)...", nextIdx, #scanState.batches, scanState.scopeCount)
-  notifyProgress()
+  notifyProgress(true, false)
 
   local ok = pcall(C_AuctionHouse.SearchForItemKeys, itemKeys, buildPriceSorts())
   if not ok then
@@ -1045,6 +1326,7 @@ function PriceSource.StartSmartScan(opts)
     end
 
     resetScanState()
+    scanState.lastCancelled = false
     scanState.active = true
     scanState.api = "modern"
     scanState.mode = "smart"
@@ -1058,7 +1340,8 @@ function PriceSource.StartSmartScan(opts)
     scanState.refinedCount = 0
     scanState.scopeMeta = scope
     scanState.lastProgressText = string.format("Scanning batch 0/%d (%d items)...", #batches, scope.totalItems)
-    notifyProgress()
+    setScanFrameRunning(true)
+    notifyProgress(true, false)
     stepSmartStage1()
     return
   end
@@ -1082,7 +1365,17 @@ function PriceSource.StartFullReplicateScan(professionSlug)
   end
 
   resetScanState()
+  scanState.lastCancelled = false
   if hasModernAH() and type(C_AuctionHouse.ReplicateItems) == "function" then
+    local now = time and time() or 0
+    local lastRep = ForeverCraftDB and plainNumber(ForeverCraftDB.lastReplicateAt) or 0
+    if lastRep > 0 and now >= lastRep and (now - lastRep) < REPLICATE_COOLDOWN_SEC then
+      local remSec = REPLICATE_COOLDOWN_SEC - (now - lastRep)
+      if ns.Print then
+        ns.Print(string.format("Full AH scan is on Blizzard's 15-min cooldown (%dm %02ds left) — use Smart Scan instead.", math.floor(remSec / 60), remSec % 60))
+      end
+      return
+    end
     scanState.active = true
     scanState.api = "modern"
     scanState.mode = "full"
@@ -1090,11 +1383,12 @@ function PriceSource.StartFullReplicateScan(professionSlug)
     scanState.waitingForResult = true
     scanState.waitStart = GetTime and GetTime() or 0
     scanState.lastProgressText = "Scanning full AH..."
-    notifyProgress()
+    setScanFrameRunning(true)
+    notifyProgress(true, false)
     local ok = pcall(C_AuctionHouse.ReplicateItems)
     if ok then
       if ForeverCraftDB then
-        ForeverCraftDB.lastReplicateAt = time and time() or 0
+        ForeverCraftDB.lastReplicateAt = now
       end
       return
     end
@@ -1118,11 +1412,16 @@ function PriceSource.StartFullReplicateScan(professionSlug)
     scanState.waitingForResult = true
     scanState.waitStart = GetTime and GetTime() or 0
     scanState.lastProgressText = "Scanning full AH..."
-    notifyProgress()
+    setScanFrameRunning(true)
+    notifyProgress(true, false)
     if SortAuctionItems then
       pcall(SortAuctionItems, "list", "unitprice")
     end
-    QueryAuctionItems("", nil, nil, 0, nil, nil, true, false, nil)
+    local okQ = pcall(QueryAuctionItems, "", nil, nil, 0, nil, nil, true, false, nil)
+    if not okQ then
+      resetScanState()
+      notifyProgress(true, true)
+    end
     return
   end
 
@@ -1145,7 +1444,8 @@ function PriceSource.StartFullReplicateScan(professionSlug)
   scanState.waitingForResult = false
   scanState.waitStart = GetTime and GetTime() or 0
   scanState.lastProgressText = string.format("Scanning 0/%d...", #queue)
-  notifyProgress()
+  setScanFrameRunning(true)
+  notifyProgress(true, false)
   if canQuery then
     PriceSource.StepTargetedScan()
   end
@@ -1185,6 +1485,7 @@ function PriceSource.StartScan(professionSlug, forceTargeted)
     return
   end
   resetScanState()
+  scanState.lastCancelled = false
   if hasModernAH() and C_AuctionHouse.SendSearchQuery then
     scanState.active = true
     scanState.api = "modern"
@@ -1196,7 +1497,8 @@ function PriceSource.StartScan(professionSlug, forceTargeted)
     scanState.total = #queue
     scanState.scopeCount = #queue
     scanState.lastProgressText = string.format("Scanning 0/%d...", #queue)
-    notifyProgress()
+    setScanFrameRunning(true)
+    notifyProgress(true, false)
     PriceSource.StepTargetedScan()
     return
   end
@@ -1211,7 +1513,8 @@ function PriceSource.StartScan(professionSlug, forceTargeted)
     scanState.total = #queue
     scanState.scopeCount = #queue
     scanState.lastProgressText = string.format("Scanning 0/%d...", #queue)
-    notifyProgress()
+    setScanFrameRunning(true)
+    notifyProgress(true, false)
     if CanSendAuctionQuery() then
       PriceSource.StepTargetedScan()
     end
@@ -1282,12 +1585,18 @@ function PriceSource.StepTargetedScan()
   if SortAuctionItems then
     pcall(SortAuctionItems, "list", "unitprice")
   end
-  QueryAuctionItems(entry.name, nil, nil, 0, nil, nil, false, true, nil)
+  local okQ = pcall(QueryAuctionItems, entry.name, nil, nil, 0, nil, nil, false, true, nil)
+  if not okQ then
+    scanState.waitingForResult = false
+  end
 end
 
 --- Search a single item directly in the open Auction House (Forever C_AuctionHouse or Classic UI).
 function PriceSource.SearchItemInAH(itemName, itemId)
   if not itemName or itemName == "" then
+    return false
+  end
+  if scanState.active then
     return false
   end
   if not ahOpen then
@@ -1343,8 +1652,8 @@ function PriceSource.SearchItemInAH(itemName, itemId)
     if SortAuctionItems then
       pcall(SortAuctionItems, "list", "unitprice")
     end
-    QueryAuctionItems(itemName, nil, nil, 0, nil, nil, false, true, nil)
-    return true
+    local okQ = pcall(QueryAuctionItems, itemName, nil, nil, 0, nil, nil, false, true, nil)
+    return okQ
   end
 
   return false
@@ -1356,10 +1665,14 @@ function PriceSource.Init()
     return
   end
   scanFrame = CreateFrame("Frame")
+  if scanFrame.Hide then
+    scanFrame:Hide()
+  end
   safeRegisterEvent(scanFrame, "AUCTION_HOUSE_SHOW")
   safeRegisterEvent(scanFrame, "AUCTION_HOUSE_CLOSED")
   -- Modern C_AuctionHouse events (WoW: Forever 1.60.1 / 12.0+)
   safeRegisterEvent(scanFrame, "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  safeRegisterEvent(scanFrame, "AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
   safeRegisterEvent(scanFrame, "AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
   safeRegisterEvent(scanFrame, "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
   safeRegisterEvent(scanFrame, "REPLICATE_ITEM_LIST_UPDATE")
@@ -1368,29 +1681,117 @@ function PriceSource.Init()
   -- Legacy Classic Era event (safely skipped when absent on Forever 1.60.1)
   safeRegisterEvent(scanFrame, "AUCTION_ITEM_LIST_UPDATE")
 
+  local function finalizeStage1Browse()
+    local batch = scanState.batches and scanState.batches[scanState.batchIndex]
+    if not batch then
+      scanState.waitingForResult = false
+      return
+    end
+    if C_AuctionHouse and type(C_AuctionHouse.HasFullBrowseResults) == "function" then
+      local okFull, hasFull = pcall(C_AuctionHouse.HasFullBrowseResults)
+      if okFull and hasFull == false then
+        if C_AuctionHouse.RequestMoreBrowseResults and isThrottleReady() then
+          scanState.waitStart = GetTime and GetTime() or 0
+          scanState.stage1WaitingMore = false
+          pcall(C_AuctionHouse.RequestMoreBrowseResults)
+        else
+          scanState.stage1WaitingMore = true
+        end
+        return
+      end
+    end
+    scanState.stage1WaitingMore = false
+
+    local returnedById = {}
+    local totalReturned = 0
+    local matchedInBatch = 0
+    local batchSet = scanState.stage1BatchSet or {}
+    if C_AuctionHouse and type(C_AuctionHouse.GetBrowseResults) == "function" then
+      local ok, results = pcall(C_AuctionHouse.GetBrowseResults)
+      if ok and type(results) == "table" and not isSecret(results) then
+        for i = 1, #results do
+          local r = results[i]
+          if type(r) == "table" and not isSecret(r) and type(r.itemKey) == "table" and not isSecret(r.itemKey) then
+            local id = plainNumber(r.itemKey.itemID)
+            if id then
+              totalReturned = totalReturned + 1
+              if batchSet[id] then
+                matchedInBatch = matchedInBatch + 1
+              end
+              local qty = plainNumber(r.totalQuantity) or 0
+              local minPrice = plainNumber(r.minPrice) or 0
+              local prev = returnedById[id]
+              if not prev then
+                returnedById[id] = { minPrice = minPrice, totalQuantity = qty }
+              else
+                prev.totalQuantity = prev.totalQuantity + qty
+                if minPrice > 0 and (prev.minPrice <= 0 or minPrice < prev.minPrice) then
+                  prev.minPrice = minPrice
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+
+    -- Ignore stray/delayed browse events from an unrelated query or timed-out prior batch
+    if totalReturned > 0 and matchedInBatch == 0 then
+      return
+    end
+
+    for i = 1, #batch do
+      local id = batch[i]
+      local hit = returnedById[id]
+      local qty = hit and hit.totalQuantity or 0
+      local minPrice = hit and hit.minPrice or 0
+      if hit and qty > 0 and minPrice > 0 then
+        scanState.stage1Browse[id] = { minPrice = minPrice, totalQuantity = qty }
+        scanState.stage1Zero[id] = nil
+      else
+        scanState.stage1Browse[id] = nil
+        scanState.stage1Zero[id] = true
+      end
+    end
+    scanState.done = scanState.batchIndex
+    scanState.batchRetries = 0
+    scanState.waitingForResult = false
+    notifyProgress(true, false)
+    stepSmartStage1()
+  end
+
   scanFrame:SetScript("OnEvent", function(_, event, arg1)
     if event == "AUCTION_HOUSE_SHOW" then
       ahOpen = true
-      notifyUpdate()
+      if ns.RefreshAllViews then
+        ns.RefreshAllViews()
+      end
     elseif event == "AUCTION_HOUSE_CLOSED" then
       ahOpen = false
       if scanState.active then
         finishScan(true)
-      else
-        notifyUpdate()
+      elseif ns.RefreshAllViews then
+        ns.RefreshAllViews()
       end
     elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
       scanState.throttledReady = true
-      if scanState.active and scanState.api == "modern" and not scanState.waitingForResult then
-        if scanState.stage == "stage1" then
-          stepSmartStage1()
-        elseif scanState.stage == "stage2" or scanState.stage == "targeted" then
-          PriceSource.StepTargetedScan()
+      if scanState.active and scanState.api == "modern" then
+        if scanState.stage == "stage1" and scanState.stage1WaitingMore and C_AuctionHouse and C_AuctionHouse.RequestMoreBrowseResults then
+          scanState.stage1WaitingMore = false
+          scanState.waitStart = GetTime and GetTime() or 0
+          pcall(C_AuctionHouse.RequestMoreBrowseResults)
+        elseif not scanState.waitingForResult then
+          if scanState.stage == "stage1" then
+            stepSmartStage1()
+          elseif scanState.stage == "stage2" or scanState.stage == "targeted" then
+            PriceSource.StepTargetedScan()
+          end
         end
       end
     elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
       if scanState.active and scanState.api == "modern" and scanState.waitingForResult then
         scanState.waitingForResult = false
+        scanState.stage1WaitingMore = false
         if (scanState.batchRetries or 0) < MAX_THROTTLE_RETRIES then
           scanState.batchRetries = (scanState.batchRetries or 0) + 1
           if scanState.stage == "stage1" then
@@ -1402,58 +1803,26 @@ function PriceSource.Init()
           scanState.batchRetries = 0
         end
       end
-    elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" then
+    elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" or event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
       if not scanState.active or scanState.api ~= "modern" or scanState.stage ~= "stage1" or not scanState.waitingForResult then
         return
       end
-      local batch = scanState.batches and scanState.batches[scanState.batchIndex]
-      if not batch then
-        scanState.waitingForResult = false
-        return
-      end
-      local returnedById = {}
-      if C_AuctionHouse and type(C_AuctionHouse.GetBrowseResults) == "function" then
-        local ok, results = pcall(C_AuctionHouse.GetBrowseResults)
-        if ok and type(results) == "table" then
-          for i = 1, #results do
-            local r = results[i]
-            local id = r and r.itemKey and r.itemKey.itemID
-            if id then
-              returnedById[id] = r
-            end
-          end
-        end
-      end
-      for i = 1, #batch do
-        local id = batch[i]
-        local hit = returnedById[id]
-        local qty = hit and tonumber(hit.totalQuantity) or 0
-        local minPrice = hit and tonumber(hit.minPrice) or 0
-        if hit and qty > 0 and minPrice > 0 then
-          scanState.stage1Browse[id] = { minPrice = minPrice, totalQuantity = qty }
-          scanState.stage1Zero[id] = nil
-        else
-          scanState.stage1Browse[id] = nil
-          scanState.stage1Zero[id] = true
-        end
-      end
-      scanState.done = scanState.batchIndex
-      scanState.batchRetries = 0
-      scanState.waitingForResult = false
-      notifyProgress()
-      stepSmartStage1()
+      finalizeStage1Browse()
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
-      if not scanState.active or scanState.api ~= "modern" or scanState.mode ~= "full" then
+      if not scanState.active or scanState.api ~= "modern" or scanState.mode ~= "full" or scanState.stage ~= "full" then
         return
       end
+      scanState.listingsByItem = {}
+      scanState.listingBucketsByItem = {}
       scanState.replicateIdx = 0
-      scanState.replicateTotal = (C_AuctionHouse and C_AuctionHouse.GetNumReplicateItems and C_AuctionHouse.GetNumReplicateItems()) or 0
+      local okTot, rawTot = pcall(C_AuctionHouse.GetNumReplicateItems)
+      scanState.replicateTotal = (okTot and plainNumber(rawTot)) or 0
       scanState.stage = "replicating_parse"
       scanState.waitingForResult = false
       scanState.done = 0
       scanState.total = math.max(1, scanState.replicateTotal)
       scanState.lastProgressText = string.format("Parsing AH 0/%d...", scanState.replicateTotal)
-      notifyProgress()
+      notifyProgress(true, false)
       if processReplicateSlice() then
         finishScan(false)
       end
@@ -1465,14 +1834,15 @@ function PriceSource.Init()
         return
       end
       local entry = scanState.queue and scanState.queue[scanState.index]
-      if entry and (not arg1 or arg1 == entry.id) then
+      local evId = plainNumber(arg1)
+      if entry and (not evId or evId == entry.id) then
         local stopAt = (scanState.stage == "stage2") and math.max(1000, entry.neededQty or 0) or nil
-        collectCommodityResults(arg1 or entry.id, stopAt)
+        collectCommodityResults(evId or entry.id, stopAt)
         scanState.refinedCount = (scanState.refinedCount or 0) + 1
         scanState.done = scanState.index
         scanState.batchRetries = 0
         scanState.waitingForResult = false
-        notifyProgress()
+        notifyProgress(true, false)
         PriceSource.StepTargetedScan()
       end
     elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
@@ -1483,13 +1853,13 @@ function PriceSource.Init()
         return
       end
       local entry = scanState.queue and scanState.queue[scanState.index]
-      if entry and type(arg1) == "table" and arg1.itemID == entry.id then
+      if entry and type(arg1) == "table" and not isSecret(arg1) and plainNumber(arg1.itemID) == entry.id then
         collectItemSearchResults(arg1)
         scanState.refinedCount = (scanState.refinedCount or 0) + 1
         scanState.done = scanState.index
         scanState.batchRetries = 0
         scanState.waitingForResult = false
-        notifyProgress()
+        notifyProgress(true, false)
         PriceSource.StepTargetedScan()
       end
     elseif event == "AUCTION_ITEM_LIST_UPDATE" then
@@ -1506,7 +1876,7 @@ function PriceSource.Init()
         end
         scanState.done = scanState.index
         scanState.waitingForResult = false
-        notifyProgress()
+        notifyProgress(true, false)
       end
     end
   end)
@@ -1532,9 +1902,14 @@ function PriceSource.Init()
 
     local now = GetTime and GetTime() or 0
     if scanState.stage == "stage1" then
-      if scanState.waitingForResult then
+      if scanState.stage1WaitingMore and isThrottleReady() and C_AuctionHouse and C_AuctionHouse.RequestMoreBrowseResults then
+        scanState.stage1WaitingMore = false
+        scanState.waitStart = now
+        pcall(C_AuctionHouse.RequestMoreBrowseResults)
+      elseif scanState.waitingForResult then
         if (now - scanState.waitStart) > 4.0 then
           scanState.waitingForResult = false
+          scanState.stage1WaitingMore = false
           stepSmartStage1()
         end
       else
@@ -1545,7 +1920,7 @@ function PriceSource.Init()
         if (now - scanState.waitStart) > 4.0 then
           scanState.waitingForResult = false
           scanState.done = scanState.index
-          notifyProgress()
+          notifyProgress(true, false)
           PriceSource.StepTargetedScan()
         end
       else
@@ -1554,9 +1929,13 @@ function PriceSource.Init()
     elseif scanState.mode == "full" then
       if (now - scanState.waitStart) > 25.0 then
         if scanState.api == "modern" then
+          scanState.listingsByItem = {}
+          scanState.listingBucketsByItem = {}
           scanState.replicateIdx = 0
-          scanState.replicateTotal = (C_AuctionHouse and C_AuctionHouse.GetNumReplicateItems and C_AuctionHouse.GetNumReplicateItems()) or 0
+          local okTot, rawTot = pcall(C_AuctionHouse.GetNumReplicateItems)
+          scanState.replicateTotal = (okTot and plainNumber(rawTot)) or 0
           scanState.stage = "replicating_parse"
+          scanState.waitingForResult = false
           if processReplicateSlice() then
             finishScan(false)
           end

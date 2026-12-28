@@ -9,23 +9,113 @@ local playerSkills = {} -- [professionSlug] = { skill = number, maxSkill = numbe
 local bagCounts = {} -- [itemId] = count (live bags 0..4)
 local prevBagCounts = {} -- snapshot before last refresh for in-mail delta reconciliation
 local mergedOwned = {} -- [itemId] = bags + cached bank
-local knownRecipesByProf = {} -- [professionSlug] = { ids = {}, names = {}, scanned = true }
+local mergedOwnedWithAlts = nil -- lazily built cache invalidated on bag/bank/world changes
+local mergedOwnedWithAltsKey = nil
+local knownRecipesByProf = {} -- [professionSlug] = { ids = {}, names = {}, manualIds = {}, manualNames = {}, scanned = true }
 local syncFrame = nil
 local pendingBagRefresh = false
-local bagRefreshTimer = 0
+local pendingBankRefresh = false
+local pendingSkillRefresh = false
+local pendingRecipeScan = false
+local syncTimer = 0
+local updateAttached = false
 local openProfessionSlug = nil
 local bagsInitialized = false
 local isBankOpen = false
+local isMailOpen = false
+local mailClosedAt = 0
+
+local function plainString(v)
+  if ns.PlainString then
+    return ns.PlainString(v)
+  end
+  if type(v) ~= "string" then
+    return nil
+  end
+  if issecretvalue and issecretvalue(v) then
+    return nil
+  end
+  if canaccessvalue and not canaccessvalue(v) then
+    return nil
+  end
+  local ok, pos = pcall(string.find, v, "|K", 1, true)
+  if not ok or pos ~= nil then
+    return nil
+  end
+  return v
+end
+
+local function plainNumber(v)
+  if ns.PlainNumber then
+    return ns.PlainNumber(v)
+  end
+  if type(v) ~= "number" then
+    return nil
+  end
+  if issecretvalue and issecretvalue(v) then
+    return nil
+  end
+  if canaccessvalue and not canaccessvalue(v) then
+    return nil
+  end
+  if v ~= v or v == math.huge or v == -math.huge then
+    return nil
+  end
+  return v
+end
+
+local function isForeignTradeSkill()
+  if C_TradeSkillUI then
+    if C_TradeSkillUI.IsTradeSkillLinked then
+      local ok, linked = pcall(C_TradeSkillUI.IsTradeSkillLinked)
+      if ok and linked then
+        return true
+      end
+    end
+    if C_TradeSkillUI.IsTradeSkillGuild then
+      local ok, isGuild = pcall(C_TradeSkillUI.IsTradeSkillGuild)
+      if ok and isGuild then
+        return true
+      end
+    end
+    if C_TradeSkillUI.IsNPCCrafting then
+      local ok, isNpc = pcall(C_TradeSkillUI.IsNPCCrafting)
+      if ok and isNpc then
+        return true
+      end
+    end
+  end
+  if IsTradeSkillLinked then
+    local ok, linked = pcall(IsTradeSkillLinked)
+    if ok and linked then
+      return true
+    end
+  end
+  return false
+end
+
+local function isTradeSkillWindowReady()
+  if C_TradeSkillUI and C_TradeSkillUI.IsTradeSkillReady then
+    local ok, ready = pcall(C_TradeSkillUI.IsTradeSkillReady)
+    if ok and not ready then
+      return false
+    end
+  end
+  return true
+end
 
 local function safeRegisterEvent(frame, eventName)
   if ns.SafeRegisterEvent then
     return ns.SafeRegisterEvent(frame, eventName)
   end
-  if not frame or not frame.RegisterEvent or not eventName then
+  if not frame or not frame.RegisterEvent or type(eventName) ~= "string" or eventName == "" then
     return false
   end
-  if C_EventUtils and C_EventUtils.IsEventValid and not C_EventUtils.IsEventValid(eventName) then
-    return false
+  if C_EventUtils and C_EventUtils.IsEventValid then
+    local okValid, isValid = pcall(C_EventUtils.IsEventValid, eventName)
+    if okValid and not isValid then
+      return false
+    end
   end
   return pcall(frame.RegisterEvent, frame, eventName)
 end
@@ -61,10 +151,10 @@ end
 local function getNumSlots(bag)
   if C_Container and C_Container.GetContainerNumSlots then
     local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
-    return (ok and type(n) == "number") and n or 0
+    return (ok and plainNumber(n)) or 0
   elseif GetContainerNumSlots then
     local ok, n = pcall(GetContainerNumSlots, bag)
-    return (ok and type(n) == "number") and n or 0
+    return (ok and plainNumber(n)) or 0
   end
   return 0
 end
@@ -72,8 +162,11 @@ end
 local function getSlotItem(bag, slot)
   if C_Container and C_Container.GetContainerItemInfo then
     local ok, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
-    if ok and type(info) == "table" and info.itemID then
-      return info.itemID, info.stackCount or 1
+    if ok and type(info) == "table" then
+      local itemId = plainNumber(info.itemID)
+      if itemId then
+        return itemId, plainNumber(info.stackCount) or 1
+      end
     end
     return nil, 0
   elseif GetContainerItemInfo then
@@ -81,11 +174,13 @@ local function getSlotItem(bag, slot)
     if not ok then
       return nil, 0
     end
-    if not itemId and link then
-      itemId = tonumber(link:match("item:(%d+)"))
+    local cleanId = plainNumber(itemId)
+    local cleanLink = plainString(link)
+    if not cleanId and cleanLink then
+      cleanId = tonumber(cleanLink:match("item:(%d+)"))
     end
-    if itemId then
-      return itemId, count or 1
+    if cleanId then
+      return cleanId, plainNumber(count) or 1
     end
   end
   return nil, 0
@@ -93,15 +188,30 @@ end
 
 function PlayerSync.GetPlayerFaction()
   if UnitFactionGroup then
-    local f = UnitFactionGroup("player")
-    if f == "Horde" then
+    local ok, f = pcall(UnitFactionGroup, "player")
+    if ok and plainString(f) == "Horde" then
       return "horde"
     end
   end
   return "alliance"
 end
 
-function PlayerSync.RefreshSkills()
+local function skillsDiffer(prevMap, nextMap)
+  for slug, rec in pairs(nextMap) do
+    local p = prevMap[slug]
+    if not p or p.skill ~= rec.skill or p.maxSkill ~= rec.maxSkill then
+      return true
+    end
+  end
+  for slug in pairs(prevMap) do
+    if not nextMap[slug] then
+      return true
+    end
+  end
+  return false
+end
+
+function PlayerSync.RefreshSkills(skipRecipeScan)
   local updated = {}
   local openSlug = nil
 
@@ -115,11 +225,15 @@ function PlayerSync.RefreshSkills()
         if idx then
           local okInfo, name, _, skillLevel, maxSkillLevel, _, _, skillLine = pcall(GetProfessionInfo, idx)
           if okInfo then
-            local prof = findProfession(name, skillLine)
-            if prof and (skillLevel or 0) > 0 then
+            local cleanName = plainString(name)
+            local cleanSkill = plainNumber(skillLevel)
+            local cleanMax = plainNumber(maxSkillLevel)
+            local cleanLine = plainNumber(skillLine)
+            local prof = findProfession(cleanName, cleanLine)
+            if prof and cleanSkill and cleanSkill > 0 then
               updated[prof.slug] = {
-                skill = skillLevel,
-                maxSkill = maxSkillLevel or 75,
+                skill = cleanSkill,
+                maxSkill = cleanMax or 75,
               }
             end
           end
@@ -133,14 +247,24 @@ function PlayerSync.RefreshSkills()
     local okLines, lineIds = pcall(C_TradeSkillUI.GetAllProfessionTradeSkillLines)
     if okLines and type(lineIds) == "table" then
       for i = 1, #lineIds do
-        local okP, info = pcall(C_TradeSkillUI.GetProfessionInfoBySkillLineID, lineIds[i])
-        if okP and type(info) == "table" and info.skillLevel and info.skillLevel > 0 then
-          local prof = findProfession(info.professionName, info.professionID or lineIds[i])
-          if prof and not updated[prof.slug] then
-            updated[prof.slug] = {
-              skill = info.skillLevel,
-              maxSkill = info.maxSkillLevel or 75,
-            }
+        local lid = plainNumber(lineIds[i])
+        if lid then
+          local okP, info = pcall(C_TradeSkillUI.GetProfessionInfoBySkillLineID, lid)
+          if okP and type(info) == "table" then
+            local cleanSkill = plainNumber(info.skillLevel)
+            if cleanSkill and cleanSkill > 0 then
+              local cleanName = plainString(info.professionName)
+              local parentId = plainNumber(info.parentProfessionID)
+              local profId = plainNumber(info.professionID)
+              local prof = (parentId and findProfession(nil, parentId))
+                or findProfession(cleanName, profId or lid)
+              if prof and not updated[prof.slug] then
+                updated[prof.slug] = {
+                  skill = cleanSkill,
+                  maxSkill = plainNumber(info.maxSkillLevel) or 75,
+                }
+              end
+            end
           end
         end
       end
@@ -150,15 +274,18 @@ function PlayerSync.RefreshSkills()
   -- 3. Legacy Classic Era fallback: GetNumSkillLines() + GetSkillLineInfo()
   if GetNumSkillLines and GetSkillLineInfo then
     local okNum, num = pcall(GetNumSkillLines)
-    if okNum and type(num) == "number" then
+    num = okNum and plainNumber(num) or nil
+    if num then
       for i = 1, num do
         local okLine, name, isHeader, _, skillRank, _, _, skillMaxRank = pcall(GetSkillLineInfo, i)
-        if okLine and name and not isHeader and skillRank and skillRank > 0 then
-          local prof = findProfession(name, nil)
+        local cleanName = okLine and plainString(name) or nil
+        local cleanRank = okLine and plainNumber(skillRank) or nil
+        if cleanName and not isHeader and cleanRank and cleanRank > 0 then
+          local prof = findProfession(cleanName, nil)
           if prof and not updated[prof.slug] then
             updated[prof.slug] = {
-              skill = skillRank,
-              maxSkill = skillMaxRank or 75,
+              skill = cleanRank,
+              maxSkill = plainNumber(skillMaxRank) or 75,
             }
           end
         end
@@ -166,33 +293,47 @@ function PlayerSync.RefreshSkills()
     end
   end
 
-  -- 4. Active open TradeSkill / Professions window (instant update during crafting!)
+  -- 4. Active open TradeSkill / Professions window (instant update during crafting; ignore linked/guild/NPC windows!)
   local foundAnyOpenProf = false
-  if C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
-    local okBase, info = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
-    if okBase and type(info) == "table" and ((info.professionID and info.professionID > 0) or (info.professionName and info.professionName ~= "")) then
-      foundAnyOpenProf = true
-      local prof = findProfession(info.professionName, info.professionID)
-      if prof and info.skillLevel and info.skillLevel > 0 then
-        openSlug = prof.slug
-        updated[prof.slug] = {
-          skill = info.skillLevel,
-          maxSkill = info.maxSkillLevel or 300,
-        }
-      elseif not prof then
-        openSlug = "__other__"
+  local foreign = isForeignTradeSkill()
+  if foreign then
+    openProfessionSlug = nil
+  elseif C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
+    if isTradeSkillWindowReady() then
+      local okBase, info = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
+      if okBase and type(info) == "table" then
+        local profId = plainNumber(info.professionID)
+        local parentId = plainNumber(info.parentProfessionID)
+        local profName = plainString(info.professionName)
+        if (profId and profId > 0) or (parentId and parentId > 0) or (profName and profName ~= "") then
+          foundAnyOpenProf = true
+          local prof = (parentId and findProfession(nil, parentId))
+            or findProfession(profName, profId)
+          local cleanSkill = plainNumber(info.skillLevel)
+          if prof and cleanSkill and cleanSkill > 0 then
+            openSlug = prof.slug
+            updated[prof.slug] = {
+              skill = cleanSkill,
+              maxSkill = plainNumber(info.maxSkillLevel) or 300,
+            }
+          elseif not prof then
+            openSlug = "__other__"
+          end
+        end
       end
     end
   elseif GetTradeSkillLine then
     local okTs, tsName, tsRank, tsMax = pcall(GetTradeSkillLine)
-    if okTs and tsName and tsName ~= "UNKNOWN" then
+    local cleanTsName = okTs and plainString(tsName) or nil
+    if cleanTsName and cleanTsName ~= "UNKNOWN" then
       foundAnyOpenProf = true
-      local prof = findProfession(tsName, nil)
-      if prof and tsRank and tsRank > 0 then
+      local prof = findProfession(cleanTsName, nil)
+      local cleanRank = plainNumber(tsRank)
+      if prof and cleanRank and cleanRank > 0 then
         openSlug = prof.slug
         updated[prof.slug] = {
-          skill = tsRank,
-          maxSkill = tsMax or 300,
+          skill = cleanRank,
+          maxSkill = plainNumber(tsMax) or 300,
         }
       elseif not prof then
         openSlug = "__other__"
@@ -200,14 +341,31 @@ function PlayerSync.RefreshSkills()
     end
   end
 
+  local changed = skillsDiffer(playerSkills, updated)
   playerSkills = updated
   if foundAnyOpenProf then
     openProfessionSlug = openSlug
-    if openSlug and openSlug ~= "__other__" then
+    if not skipRecipeScan and openSlug and openSlug ~= "__other__" then
       PlayerSync.RefreshKnownRecipes(openSlug)
     end
   end
-  return playerSkills
+  return playerSkills, changed
+end
+
+local function ensureKnownStoreShape(store)
+  if type(store.ids) ~= "table" then
+    store.ids = {}
+  end
+  if type(store.names) ~= "table" then
+    store.names = {}
+  end
+  if type(store.manualIds) ~= "table" then
+    store.manualIds = {}
+  end
+  if type(store.manualNames) ~= "table" then
+    store.manualNames = {}
+  end
+  return store
 end
 
 local function getKnownStore(slug, createIfMissing)
@@ -216,14 +374,18 @@ local function getKnownStore(slug, createIfMissing)
   end
   local store = knownRecipesByProf[slug]
   if not store and ForeverCraftCharDB and type(ForeverCraftCharDB.knownRecipes) == "table" and type(ForeverCraftCharDB.knownRecipes[slug]) == "table" then
-    store = ForeverCraftCharDB.knownRecipes[slug]
+    store = ensureKnownStoreShape(ForeverCraftCharDB.knownRecipes[slug])
     knownRecipesByProf[slug] = store
+  elseif store then
+    ensureKnownStoreShape(store)
   end
   if not store and createIfMissing then
-    store = { ids = {}, names = {}, scanned = false }
+    store = { ids = {}, names = {}, manualIds = {}, manualNames = {}, scanned = false }
     knownRecipesByProf[slug] = store
     if ForeverCraftCharDB then
-      ForeverCraftCharDB.knownRecipes = ForeverCraftCharDB.knownRecipes or {}
+      if type(ForeverCraftCharDB.knownRecipes) ~= "table" then
+        ForeverCraftCharDB.knownRecipes = {}
+      end
       ForeverCraftCharDB.knownRecipes[slug] = store
     end
   end
@@ -233,7 +395,7 @@ end
 --- Scan currently open TradeSkill / Professions window to cache all known recipes for this profession.
 function PlayerSync.RefreshKnownRecipes(profSlug)
   local slug = profSlug or openProfessionSlug
-  if not slug or slug == "__other__" then
+  if not slug or slug == "__other__" or isForeignTradeSkill() or not isTradeSkillWindowReady() then
     return false
   end
 
@@ -247,12 +409,15 @@ function PlayerSync.RefreshKnownRecipes(profSlug)
     if okIds and type(allIds) == "table" and #allIds > 0 then
       scanned = true
       for i = 1, #allIds do
-        local rid = allIds[i]
-        local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, rid)
-        if okInfo and type(info) == "table" and info.learned == true then
-          ids[rid] = true
-          if type(info.name) == "string" and info.name ~= "" then
-            names[info.name:lower()] = true
+        local rid = plainNumber(allIds[i])
+        if rid then
+          local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, rid)
+          if okInfo and type(info) == "table" and info.learned == true then
+            ids[rid] = true
+            local rName = plainString(info.name)
+            if rName and rName ~= "" then
+              names[rName:lower()] = true
+            end
           end
         end
       end
@@ -262,16 +427,19 @@ function PlayerSync.RefreshKnownRecipes(profSlug)
   -- 2. Legacy Classic Era TradeSkill fallback
   if not scanned and GetNumTradeSkills and GetTradeSkillInfo then
     local okNum, num = pcall(GetNumTradeSkills)
-    if okNum and type(num) == "number" and num > 0 then
+    num = okNum and plainNumber(num) or nil
+    if num and num > 0 then
       scanned = true
       for i = 1, num do
         local okInfo, name, skillType = pcall(GetTradeSkillInfo, i)
-        if okInfo and type(name) == "string" and name ~= "" and skillType ~= "header" then
-          names[name:lower()] = true
+        local rName = okInfo and plainString(name) or nil
+        if rName and rName ~= "" and skillType ~= "header" then
+          names[rName:lower()] = true
           if GetTradeSkillRecipeLink then
             local okLink, link = pcall(GetTradeSkillRecipeLink, i)
-            if okLink and type(link) == "string" then
-              local spellId = tonumber(link:match("enchant:(%d+)")) or tonumber(link:match("spell:(%d+)"))
+            local cleanLink = okLink and plainString(link) or nil
+            if cleanLink then
+              local spellId = tonumber(cleanLink:match("enchant:(%d+)")) or tonumber(cleanLink:match("spell:(%d+)"))
               if spellId then
                 ids[spellId] = true
               end
@@ -285,9 +453,9 @@ function PlayerSync.RefreshKnownRecipes(profSlug)
   if scanned then
     local store = getKnownStore(slug, true)
     if store then
-      -- Preserve any manually marked recipes while refreshing live knowns
-      for k, v in pairs(ids) do store.ids[k] = v end
-      for k, v in pairs(names) do store.names[k] = v end
+      -- Replace live knowns cleanly while preserving separate manual overrides
+      store.ids = ids
+      store.names = names
       store.scanned = true
     end
   end
@@ -306,10 +474,18 @@ function PlayerSync.MarkRecipeKnown(profSlug, recipeId, recipeName, knownFlag)
   end
   local val = (knownFlag == nil) and true or (knownFlag == true)
   if recipeId then
-    store.ids[recipeId] = val or nil
+    store.manualIds[recipeId] = val or nil
+    if not val then
+      store.ids[recipeId] = nil
+    end
   end
-  if type(recipeName) == "string" and recipeName ~= "" then
-    store.names[recipeName:lower()] = val or nil
+  local rName = plainString(recipeName)
+  if rName and rName ~= "" then
+    local low = rName:lower()
+    store.manualNames[low] = val or nil
+    if not val then
+      store.names[low] = nil
+    end
   end
 end
 
@@ -410,20 +586,55 @@ function PlayerSync.GetFirstLearnedProfession()
   return nil, nil
 end
 
+local function getValidRealmAndFaction()
+  local realm = nil
+  if GetRealmName then
+    local ok, r = pcall(GetRealmName)
+    if ok then
+      local sr = plainString(r)
+      if sr and sr ~= "" and sr ~= "Unknown" then
+        realm = sr
+      end
+    end
+  end
+  local faction = nil
+  if UnitFactionGroup then
+    local ok, f = pcall(UnitFactionGroup, "player")
+    if ok then
+      local sf = plainString(f)
+      if sf == "Alliance" or sf == "Horde" then
+        faction = sf
+      end
+    end
+  end
+  return realm, faction
+end
+
+local function getValidCharName()
+  if UnitName then
+    local ok, n = pcall(UnitName, "player")
+    if ok then
+      local sn = plainString(n)
+      if sn and sn ~= "" and sn ~= "Unknown" and sn ~= UNKNOWNOBJECT then
+        return sn
+      end
+    end
+  end
+  return nil
+end
+
+function PlayerSync.HasValidIdentity()
+  local realm, faction = getValidRealmAndFaction()
+  return realm ~= nil and faction ~= nil and getValidCharName() ~= nil
+end
+
 local function getRealmFactionKey()
-  local realm = (GetRealmName and GetRealmName()) or "Unknown"
-  local faction = (UnitFactionGroup and UnitFactionGroup("player")) or "Alliance"
-  return realm .. "-" .. faction
+  local realm, faction = getValidRealmAndFaction()
+  return (realm or "Unknown") .. "-" .. (faction or "Alliance")
 end
 
 local function getCharName()
-  if UnitName then
-    local ok, n = pcall(UnitName, "player")
-    if ok and type(n) == "string" and n ~= "" then
-      return n
-    end
-  end
-  return "Player"
+  return getValidCharName() or "Player"
 end
 
 function PlayerSync.GetCurrentCharacterName()
@@ -437,8 +648,9 @@ end
 function PlayerSync.GetPlayerLevel()
   if UnitLevel then
     local ok, lvl = pcall(UnitLevel, "player")
-    if ok and type(lvl) == "number" and lvl > 0 then
-      return lvl
+    local n = ok and plainNumber(lvl) or nil
+    if n and n > 0 then
+      return n
     end
   end
   return nil
@@ -447,37 +659,58 @@ end
 function PlayerSync.GetPlayerMoney()
   if GetMoney then
     local ok, copper = pcall(GetMoney)
-    if ok and type(copper) == "number" and copper >= 0 then
-      return copper
+    local n = ok and plainNumber(copper) or nil
+    if n and n >= 0 then
+      return n
     end
   end
   return 0
 end
 
+local function wipeTable(t)
+  for k in pairs(t) do
+    t[k] = nil
+  end
+end
+
 local function syncAltInventoryCache()
-  if type(ForeverCraftDB) ~= "table" then
+  if type(ForeverCraftDB) ~= "table" or not PlayerSync.HasValidIdentity() then
+    return
+  end
+  if not ns.hasEnteredWorld and next(bagCounts) == nil then
     return
   end
   ForeverCraftDB.altInventory = ForeverCraftDB.altInventory or {}
   local rfKey = getRealmFactionKey()
-  ForeverCraftDB.altInventory[rfKey] = ForeverCraftDB.altInventory[rfKey] or {}
-  local me = getCharName()
-  local copyBags = {}
-  for id, cnt in pairs(bagCounts) do
-    if cnt > 0 then copyBags[id] = cnt end
+  local rfTable = ForeverCraftDB.altInventory[rfKey]
+  if type(rfTable) ~= "table" then
+    rfTable = {}
+    ForeverCraftDB.altInventory[rfKey] = rfTable
   end
-  local copyBank = {}
+  local me = getCharName()
+  local rec = rfTable[me]
+  if type(rec) ~= "table" then
+    rec = { bags = {}, bank = {}, updatedAt = 0 }
+    rfTable[me] = rec
+  end
+  if type(rec.bags) ~= "table" then rec.bags = {} else wipeTable(rec.bags) end
+  if type(rec.bank) ~= "table" then rec.bank = {} else wipeTable(rec.bank) end
+
+  local itemsDb = (ns.DataPackLoaded and type(ns.Items) == "table") and ns.Items or nil
+  for id, cnt in pairs(bagCounts) do
+    if cnt > 0 and (not itemsDb or itemsDb[id] ~= nil) then
+      rec.bags[id] = cnt
+    end
+  end
   local bank = ForeverCraftCharDB and ForeverCraftCharDB.bankCounts
   if bank then
     for id, cnt in pairs(bank) do
-      if cnt > 0 then copyBank[id] = cnt end
+      if cnt > 0 and (not itemsDb or itemsDb[id] ~= nil) then
+        rec.bank[id] = cnt
+      end
     end
   end
-  ForeverCraftDB.altInventory[rfKey][me] = {
-    bags = copyBags,
-    bank = copyBank,
-    updatedAt = time and time() or 0,
-  }
+  rec.updatedAt = time and time() or 0
 end
 
 local function rebuildMergedOwned()
@@ -492,6 +725,8 @@ local function rebuildMergedOwned()
     end
   end
   mergedOwned = out
+  mergedOwnedWithAlts = nil
+  mergedOwnedWithAltsKey = nil
   syncAltInventoryCache()
 end
 
@@ -538,10 +773,12 @@ end
 function PlayerSync.RefreshBags()
   prevBagCounts = bagCounts
   local counts = {}
+  local totalSlots = 0
   local bagIds = getPlayerBagIds()
   for bIdx = 1, #bagIds do
     local bag = bagIds[bIdx]
     local slots = getNumSlots(bag)
+    totalSlots = totalSlots + slots
     for slot = 1, slots do
       local itemId, stack = getSlotItem(bag, slot)
       if itemId and stack > 0 then
@@ -551,8 +788,10 @@ function PlayerSync.RefreshBags()
   end
   bagCounts = counts
 
-  -- Reconcile session in-mail counts ONLY after initial bag snapshot & outside bank withdrawals
-  if bagsInitialized and not isBankOpen and ForeverCraftCharDB and type(ForeverCraftCharDB.inMailCounts) == "table" then
+  -- Reconcile session in-mail counts ONLY after initial loaded snapshot, outside bank, and during/right after mailbox interaction
+  local now = GetTime and GetTime() or 0
+  local recentMail = isMailOpen or (mailClosedAt > 0 and (now - mailClosedAt) <= 2.0)
+  if bagsInitialized and not isBankOpen and recentMail and ForeverCraftCharDB and type(ForeverCraftCharDB.inMailCounts) == "table" then
     local mail = ForeverCraftCharDB.inMailCounts
     for itemId, pendingQty in pairs(mail) do
       if pendingQty and pendingQty > 0 then
@@ -568,27 +807,34 @@ function PlayerSync.RefreshBags()
       end
     end
   end
-  bagsInitialized = true
+  if ns.hasEnteredWorld and totalSlots > 0 then
+    bagsInitialized = true
+  end
 
   rebuildMergedOwned()
   return mergedOwned
 end
 
 function PlayerSync.RefreshBank()
-  if not ForeverCraftCharDB then
+  if not ForeverCraftCharDB or not isBankOpen then
     return
   end
   local bank = {}
+  local totalSlots = 0
   local bankBags = getBankBagIds()
   for bIdx = 1, #bankBags do
     local bag = bankBags[bIdx]
     local slots = getNumSlots(bag)
+    totalSlots = totalSlots + slots
     for slot = 1, slots do
       local itemId, stack = getSlotItem(bag, slot)
       if itemId and stack > 0 then
         bank[itemId] = (bank[itemId] or 0) + stack
       end
     end
+  end
+  if totalSlots == 0 then
+    return
   end
   ForeverCraftCharDB.bankCounts = bank
   rebuildMergedOwned()
@@ -602,11 +848,15 @@ function PlayerSync.GetOwnedCounts(includeAlts)
   if not includeAlts then
     return mergedOwned
   end
+  local rfKey = getRealmFactionKey()
+  if mergedOwnedWithAlts and mergedOwnedWithAltsKey == rfKey then
+    return mergedOwnedWithAlts
+  end
   local out = {}
   for id, cnt in pairs(mergedOwned) do
     out[id] = cnt
   end
-  local rfTable = ForeverCraftDB and ForeverCraftDB.altInventory and ForeverCraftDB.altInventory[getRealmFactionKey()]
+  local rfTable = ForeverCraftDB and ForeverCraftDB.altInventory and ForeverCraftDB.altInventory[rfKey]
   if type(rfTable) == "table" then
     local me = getCharName()
     for charName, rec in pairs(rfTable) do
@@ -624,6 +874,8 @@ function PlayerSync.GetOwnedCounts(includeAlts)
       end
     end
   end
+  mergedOwnedWithAlts = out
+  mergedOwnedWithAltsKey = rfKey
   return out
 end
 
@@ -650,22 +902,33 @@ end
 
 function PlayerSync.GetFreeBagSlots()
   local free = 0
+  local hasApi = false
   local maxBag = (type(NUM_BAG_SLOTS) == "number" and NUM_BAG_SLOTS > 0) and NUM_BAG_SLOTS or 4
   for b = 0, maxBag do
     local n, bagType = nil, 0
     if C_Container and C_Container.GetContainerNumFreeSlots then
       local ok, f, bt = pcall(C_Container.GetContainerNumFreeSlots, b)
-      if ok then n, bagType = f, bt end
+      if ok then
+        n, bagType = plainNumber(f), plainNumber(bt)
+      end
     elseif GetContainerNumFreeSlots then
       local ok, f, bt = pcall(GetContainerNumFreeSlots, b)
-      if ok then n, bagType = f, bt end
+      if ok then
+        n, bagType = plainNumber(f), plainNumber(bt)
+      end
     end
-    -- Only count general bags (bagType == 0) so profession/ammo bags don't distort gear-slot capacity
-    if type(n) == "number" and n > 0 and (bagType == nil or bagType == 0) then
-      free = free + n
+    if n ~= nil then
+      hasApi = true
+      -- Only count general bags (bagType == 0) so profession/ammo bags don't distort gear-slot capacity
+      if n > 0 and (bagType == nil or bagType == 0) then
+        free = free + n
+      end
     end
   end
-  return free > 0 and free or 24
+  if hasApi then
+    return free
+  end
+  return 24
 end
 
 local function isItemLinkEnchanted(link)
@@ -695,12 +958,22 @@ function PlayerSync.FindBagSlotsForItems(targetMap)
           link = info.hyperlink
         end
       elseif GetContainerItemInfo then
-        local ok, _, cnt, locked, _, _, _, itemLink, _, _, id = pcall(GetContainerItemInfo, bag, slot)
+        local ok, _, cnt, locked, _, _, _, itemLink, _, _, id, bound = pcall(GetContainerItemInfo, bag, slot)
         if ok then
-          link = itemLink
-          itemId = id or (itemLink and tonumber(itemLink:match("item:(%d+)")))
-          stack = cnt or 1
+          link = plainString(itemLink)
+          itemId = plainNumber(id) or (link and tonumber(link:match("item:(%d+)")))
+          stack = plainNumber(cnt) or 1
           isLocked = locked == true
+          isBound = bound == true
+          if not isBound and C_Item and C_Item.IsBound and ItemLocation and ItemLocation.CreateFromBagAndSlot then
+            local okLoc, loc = pcall(ItemLocation.CreateFromBagAndSlot, ItemLocation, bag, slot)
+            if okLoc and loc then
+              local okB, bRes = pcall(C_Item.IsBound, loc)
+              if okB and bRes == true then
+                isBound = true
+              end
+            end
+          end
         end
       end
       if itemId and stack > 0 and targetMap[itemId] then
@@ -750,10 +1023,15 @@ end
 --- Hardware-click helper: select and craft N of a recipe in the open TradeSkill window.
 --- Must ONLY be called from a user OnClick handler (never from an event/timer).
 function PlayerSync.CraftRecipe(recipeName, recipeId, count)
-  if not recipeName then return false end
+  if type(recipeName) ~= "string" or recipeName == "" then
+    return false
+  end
+  if isForeignTradeSkill() or (InCombatLockdown and InCombatLockdown()) then
+    return false
+  end
   local qty = math.max(1, math.floor(tonumber(count) or 1))
   -- 1. Modern WoW: Forever 1.60.1+ C_TradeSkillUI
-  if C_TradeSkillUI and C_TradeSkillUI.CraftRecipe then
+  if C_TradeSkillUI and C_TradeSkillUI.CraftRecipe and isTradeSkillWindowReady() then
     local targetId = recipeId
     if targetId and C_TradeSkillUI.GetRecipeInfo then
       local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, targetId)
@@ -767,7 +1045,8 @@ function PlayerSync.CraftRecipe(recipeName, recipeId, count)
         local lower = recipeName:lower()
         for i = 1, #ids do
           local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, ids[i])
-          if okInfo and type(info) == "table" and info.learned and info.name and info.name:lower() == lower then
+          local rName = (okInfo and type(info) == "table" and info.learned) and plainString(info.name) or nil
+          if rName and rName:lower() == lower then
             targetId = ids[i]
             break
           end
@@ -784,11 +1063,13 @@ function PlayerSync.CraftRecipe(recipeName, recipeId, count)
   end
   -- 2. Legacy Classic Era DoTradeSkill
   if GetNumTradeSkills and GetTradeSkillInfo and DoTradeSkill then
-    local num = GetNumTradeSkills() or 0
+    local okNum, num = pcall(GetNumTradeSkills)
+    num = okNum and plainNumber(num) or 0
     local lower = recipeName:lower()
     for i = 1, num do
-      local name, skillType = GetTradeSkillInfo(i)
-      if name and skillType ~= "header" and name:lower() == lower then
+      local okInfo, name, skillType = pcall(GetTradeSkillInfo, i)
+      local cleanName = okInfo and plainString(name) or nil
+      if cleanName and skillType ~= "header" and cleanName:lower() == lower then
         if SelectTradeSkill then pcall(SelectTradeSkill, i) end
         local okCraft = pcall(DoTradeSkill, i, qty)
         if okCraft then return true end
@@ -825,21 +1106,32 @@ function PlayerSync.IsRecipeKnown(recipeId, recipeName, profSlug)
   local slug = profSlug or openProfessionSlug or (ForeverCraftCharDB and ForeverCraftCharDB.options and ForeverCraftCharDB.options.profession)
   local store = slug and getKnownStore(slug, false) or nil
   if store then
-    if recipeId and store.ids[recipeId] == true then
+    if recipeId and (store.ids[recipeId] == true or store.manualIds[recipeId] == true) then
       return true
     end
-    if type(recipeName) == "string" and recipeName ~= "" and store.names[recipeName:lower()] == true then
-      return true
+    local cleanName = plainString(recipeName)
+    if cleanName and cleanName ~= "" then
+      local low = cleanName:lower()
+      if store.names[low] == true or store.manualNames[low] == true then
+        return true
+      end
     end
   end
 
-  if recipeId and C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo then
+  if recipeId
+    and openProfessionSlug
+    and slug == openProfessionSlug
+    and not isForeignTradeSkill()
+    and isTradeSkillWindowReady()
+    and C_TradeSkillUI
+    and C_TradeSkillUI.GetRecipeInfo
+  then
     local ok, info = pcall(C_TradeSkillUI.GetRecipeInfo, recipeId)
     if ok and type(info) == "table" then
       if info.learned == true then
         return true
       end
-      if openProfessionSlug and slug == openProfessionSlug and info.learned == false then
+      if info.learned == false then
         return false
       end
     end
@@ -853,13 +1145,13 @@ end
 
 --- Select a recipe in the open Blizzard Professions / TradeSkill window so the player can click Craft immediately.
 function PlayerSync.SelectTradeSkillByName(recipeName, recipeId)
-  if not recipeName then
+  if type(recipeName) ~= "string" or recipeName == "" or isForeignTradeSkill() then
     return false
   end
 
   -- 1. Modern WoW: Forever 1.60.1+ / Retail C_TradeSkillUI
-  if C_TradeSkillUI and C_TradeSkillUI.OpenRecipe then
-    if recipeId then
+  if C_TradeSkillUI and C_TradeSkillUI.OpenRecipe and isTradeSkillWindowReady() then
+    if recipeId and C_TradeSkillUI.GetRecipeInfo then
       local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, recipeId)
       if okInfo and type(info) == "table" and info.learned then
         local okOpen, opened = pcall(C_TradeSkillUI.OpenRecipe, recipeId)
@@ -875,7 +1167,8 @@ function PlayerSync.SelectTradeSkillByName(recipeName, recipeId)
         for i = 1, #ids do
           local id = ids[i]
           local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, id)
-          if okInfo and type(info) == "table" and info.learned and info.name and info.name:lower() == target then
+          local rName = (okInfo and type(info) == "table" and info.learned) and plainString(info.name) or nil
+          if rName and rName:lower() == target then
             local okOpen, opened = pcall(C_TradeSkillUI.OpenRecipe, id)
             if okOpen and opened then
               return true
@@ -890,25 +1183,74 @@ function PlayerSync.SelectTradeSkillByName(recipeName, recipeId)
   if not GetNumTradeSkills or not GetTradeSkillInfo or not SelectTradeSkill then
     return false
   end
-  local num = GetNumTradeSkills() or 0
+  local okNum, num = pcall(GetNumTradeSkills)
+  num = okNum and plainNumber(num) or 0
   if num == 0 then
     return false
   end
   local target = recipeName:lower()
   for i = 1, num do
-    local name, skillType = GetTradeSkillInfo(i)
-    if name and skillType ~= "header" and name:lower() == target then
-      SelectTradeSkill(i)
+    local okInfo, name, skillType = pcall(GetTradeSkillInfo, i)
+    local cleanName = okInfo and plainString(name) or nil
+    if cleanName and skillType ~= "header" and cleanName:lower() == target then
+      pcall(SelectTradeSkill, i)
       if TradeSkillFrame_SetSelection then
-        TradeSkillFrame_SetSelection(i)
+        pcall(TradeSkillFrame_SetSelection, i)
       end
       if TradeSkillFrame_Update then
-        TradeSkillFrame_Update()
+        pcall(TradeSkillFrame_Update)
       end
       return true
     end
   end
   return false
+end
+
+local function onSyncUpdate(self, elapsed)
+  syncTimer = syncTimer - (elapsed or 0)
+  if syncTimer > 0 then
+    return
+  end
+  updateAttached = false
+  self:SetScript("OnUpdate", nil)
+
+  local doBags = pendingBagRefresh
+  local doBank = pendingBankRefresh
+  local doSkill = pendingSkillRefresh
+  local doRecipes = pendingRecipeScan
+  pendingBagRefresh = false
+  pendingBankRefresh = false
+  pendingSkillRefresh = false
+  pendingRecipeScan = false
+
+  if doBank and isBankOpen then
+    PlayerSync.RefreshBank()
+  end
+  if doBags then
+    PlayerSync.RefreshBags()
+  end
+  if doSkill then
+    local _, skillChanged = PlayerSync.RefreshSkills(not doRecipes)
+    if (skillChanged or doRecipes) and ns.OnPlayerSynced then
+      ns.OnPlayerSynced("skill")
+    elseif (doBags or doBank) and ns.OnPlayerSynced then
+      ns.OnPlayerSynced("bags")
+    end
+  elseif (doBags or doBank) and ns.OnPlayerSynced then
+    ns.OnPlayerSynced("bags")
+  end
+end
+
+local function schedulePendingSync(wantBags, wantBank, wantSkill, wantRecipes, delay)
+  if wantBags then pendingBagRefresh = true end
+  if wantBank then pendingBankRefresh = true end
+  if wantSkill then pendingSkillRefresh = true end
+  if wantRecipes then pendingRecipeScan = true end
+  syncTimer = delay or 0.15
+  if syncFrame and not updateAttached then
+    updateAttached = true
+    syncFrame:SetScript("OnUpdate", onSyncUpdate)
+  end
 end
 
 function PlayerSync.Init()
@@ -927,15 +1269,20 @@ function PlayerSync.Init()
   safeRegisterEvent(syncFrame, "TRADE_SKILL_UPDATE")
   safeRegisterEvent(syncFrame, "TRADE_SKILL_DATA_SOURCE_CHANGED")
   safeRegisterEvent(syncFrame, "TRADE_SKILL_LIST_UPDATE")
-  safeRegisterEvent(syncFrame, "BAG_UPDATE")
-  safeRegisterEvent(syncFrame, "BAG_UPDATE_DELAYED")
+  if not safeRegisterEvent(syncFrame, "BAG_UPDATE_DELAYED") then
+    safeRegisterEvent(syncFrame, "BAG_UPDATE")
+  end
   safeRegisterEvent(syncFrame, "BANKFRAME_OPENED")
   safeRegisterEvent(syncFrame, "BANKFRAME_CLOSED")
   safeRegisterEvent(syncFrame, "PLAYERBANKSLOTS_CHANGED")
+  safeRegisterEvent(syncFrame, "MAIL_SHOW")
   safeRegisterEvent(syncFrame, "MAIL_CLOSED")
 
   syncFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "PLAYER_ENTERING_WORLD" then
+      ns.hasEnteredWorld = true
+      mergedOwnedWithAlts = nil
+      mergedOwnedWithAltsKey = nil
       local isFirstLoad = (arg1 == nil and arg2 == nil) or (arg1 == true) or (arg2 == true)
       PlayerSync.RefreshSkills()
       PlayerSync.RefreshBags()
@@ -949,53 +1296,44 @@ function PlayerSync.Init()
       if ns.CraftCompanion and ns.CraftCompanion.OnTradeSkillClosed then
         ns.CraftCompanion.OnTradeSkillClosed()
       end
-    elseif
-      event == "SKILL_LINES_CHANGED"
-      or event == "CHAT_MSG_SKILL"
-      or event == "TRADE_SKILL_SHOW"
-      or event == "TRADE_SKILL_UPDATE"
-      or event == "TRADE_SKILL_DATA_SOURCE_CHANGED"
-      or event == "TRADE_SKILL_LIST_UPDATE"
-    then
-      PlayerSync.RefreshSkills()
-      if ns.OnPlayerSynced then
-        ns.OnPlayerSynced(event == "TRADE_SKILL_SHOW" and "tradeskill_show" or "skill")
+    elseif event == "TRADE_SKILL_SHOW" then
+      if isForeignTradeSkill() then
+        openProfessionSlug = nil
+        return
       end
+      PlayerSync.RefreshSkills(false)
+      if ns.OnPlayerSynced then
+        ns.OnPlayerSynced("tradeskill_show")
+      end
+    elseif event == "TRADE_SKILL_DATA_SOURCE_CHANGED" or event == "TRADE_SKILL_LIST_UPDATE" then
+      schedulePendingSync(false, false, true, true, 0.12)
+    elseif event == "TRADE_SKILL_UPDATE" or event == "SKILL_LINES_CHANGED" or event == "CHAT_MSG_SKILL" then
+      schedulePendingSync(false, false, true, false, 0.12)
     elseif event == "BAG_UPDATE" or event == "BAG_UPDATE_DELAYED" then
-      pendingBagRefresh = true
-      bagRefreshTimer = 0.2
-    elseif event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" then
+      schedulePendingSync(true, isBankOpen, false, false, 0.2)
+    elseif event == "BANKFRAME_OPENED" then
       isBankOpen = true
       PlayerSync.RefreshBank()
       if ns.OnPlayerSynced then
         ns.OnPlayerSynced("bags")
       end
+    elseif event == "PLAYERBANKSLOTS_CHANGED" then
+      if not isBankOpen then
+        return
+      end
+      schedulePendingSync(false, true, false, false, 0.12)
     elseif event == "BANKFRAME_CLOSED" then
-      PlayerSync.RefreshBank()
       isBankOpen = false
+      pendingBankRefresh = false
       if ns.OnPlayerSynced then
         ns.OnPlayerSynced("bags")
       end
+    elseif event == "MAIL_SHOW" then
+      isMailOpen = true
     elseif event == "MAIL_CLOSED" then
-      pendingBagRefresh = true
-      bagRefreshTimer = 0.25
-    end
-  end)
-
-  syncFrame:SetScript("OnUpdate", function(_, elapsed)
-    if not pendingBagRefresh then
-      return
-    end
-    bagRefreshTimer = bagRefreshTimer - elapsed
-    if bagRefreshTimer <= 0 then
-      pendingBagRefresh = false
-      if isBankOpen then
-        PlayerSync.RefreshBank()
-      end
-      PlayerSync.RefreshBags()
-      if ns.OnPlayerSynced then
-        ns.OnPlayerSynced("bags")
-      end
+      isMailOpen = false
+      mailClosedAt = GetTime and GetTime() or 0
+      schedulePendingSync(true, false, false, false, 0.25)
     end
   end)
 end

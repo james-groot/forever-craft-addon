@@ -7,7 +7,7 @@
 ## IconTexture: Interface\Icons\INV_Misc_Book_09
 ## SavedVariables: ForeverCraftDB
 ## SavedVariablesPerCharacter: ForeverCraftCharDB
-## OptionalDeps: ForeverCraft_Data, auxForever, aux-addon, Auctionator, TradeSkillMaster, TomTom
+## OptionalDeps: auxForever, aux-addon, Auctionator, TradeSkillMaster, TomTom
 
 Engine.lua
 Pricing.lua
